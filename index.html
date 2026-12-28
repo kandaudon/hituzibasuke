@@ -676,15 +676,22 @@ var RAINBOW_COLORS = ["#e5484d", "#f28c28", "#f2c94c", "#53b06a",
                       "#3d9be9", "#5b6ee1", "#9b6dd6"];
 var RAINBOW_PASTEL = ["#ffb3b8", "#ffd0a3", "#fff0a8", "#b8e6c3",
                       "#a8d8f8", "#b9c2f5", "#ddc2f5", "#ffc7dd", "#ffe9a8"];
-var RAINBOW_HALF = 0.045;   /* narrow exact-centre zone of the gauge.
-  Widened from 0.032: at 2P gauge speed the old zone was only a ~51ms
-  window, narrower than display+touch jitter, so a marker that clearly
-  sat in the rainbow on screen was judged outside it. */
-var GAUGE_LATENCY = 0.04;   /* seconds of display + touch lag. The marker
-  the player sees (and lifts their finger on) is this far behind the
-  internal gauge value by the time the release is handled, so the shot
-  is judged at the position the marker appeared to be in, not the
-  position it had secretly advanced to. */
+var RAINBOW_HALF = 0.055;   /* narrow exact-centre zone of the gauge.
+  Geometry check (all zones): gauge gx=46, gw=328, so the drawn band
+  spans 46+328*(0.5-0.055)=191.96px to 228.04px, centre 210px = W/2,
+  and the needle mx=46+328*p hits 210px exactly at the judged centre
+  p=0.5 -- drawn centre, needle and judgement centre coincide.
+  Half-window in time: dunk 65ms, 2P 44ms, 3P 31ms. */
+var GAUGE_LATENCY = 0.018;  /* seconds back-dated at release: about one
+  60Hz frame of display lag (the lift's own time is already in the
+  event timestamp, so touch lag must not be subtracted again).
+  The old 0.04 over-corrected: at 2P speed 1.25 it shifted the judged
+  position by 0.050 -- more than the whole rainbow half-width then
+  (0.045) -- so a release at the exact internal centre p=0.5 was
+  judged at 0.450, outside the band (3P: 0.430, dunk: 0.466, inside,
+  which is why only 2P/3P missed). With 0.018 the shift is 0.0225 at
+  2P (0.0315 at 3P), and dead centre stays rainbow for any effective
+  display/anticipation lag from -26ms to +62ms at 2P (-13..+49ms 3P). */
 
 /* ---------- game state ---------- */
 var G = {
@@ -757,6 +764,15 @@ function burstBigOtoshidama() {
   G.otoshidama.push({
     x: W / 2, y: -64, vx: 0, vy: 238,
     r: -0.06, vr: 0.14, s: 3.4, sway: 0, big: true
+  });
+}
+function burstSuperBigOtoshidama() {
+  /* ONE super-huge otoshidama (rainbow sheep + rainbow 3P make):
+     scale 5.2 vs the huge one's 3.4 (envelope ~114x156px vs ~75x102),
+     dropped centre-screen a touch slower so its size reads */
+  G.otoshidama.push({
+    x: W / 2, y: -92, vx: 0, vy: 205,
+    r: -0.06, vr: 0.08, s: 5.2, sway: 0, big: true, super: true
   });
 }
 function startShake(amp, dur) {
@@ -925,13 +941,19 @@ function startGauge() {
 function releaseShot(atMs) {
   /* Judge where the marker appeared to be when the finger lifted.
      gauge.p is the value at the last animation frame; first move it to
-     the release event's own time, then step back by the display+touch
-     lag (GAUGE_LATENCY). Without this the judged position is always
-     ahead of the seen position in the direction of travel -- at 2P
-     speed by more than the whole rainbow half-width -- so a release
-     that looked dead-centre in the rainbow was judged outside it. */
-  var age = (typeof atMs === "number" && atMs > 0)
-    ? Math.max(-0.05, Math.min(0.05, (atMs - lastFrameAt) / 1000)) : 0;
+     the release event's own time, then step back by one frame of
+     display lag (GAUGE_LATENCY, see its numeric check above: the old
+     40ms back-date shifted 2P judgement by more than the rainbow
+     half-width, so dead centre was judged outside the band).
+     The timestamp is only trusted if it sits on the same clock as the
+     press that started this shot (a foreign-epoch timestamp would
+     otherwise clamp to a bogus +/-50ms shift); age may go negative
+     when the handler runs a frame or more after the lift. */
+  var nowMs = performance.now();
+  var stampOk = typeof atMs === "number" && atMs >= press.at - 50 &&
+                atMs <= nowMs + 50;
+  var age = stampOk
+    ? Math.max(-0.3, Math.min(0.05, (atMs - lastFrameAt) / 1000)) : 0;
   var judgedP = gauge.p + gauge.dir * gauge.speed * (age - GAUGE_LATENCY);
   judgedP = Math.max(0, Math.min(1, judgedP));
   gauge.judgedP = judgedP;
@@ -1010,7 +1032,8 @@ function onMake() {
   if (shot.rainbow && shot.rainbowSheep) {
     burstOtoshidama(46); burstConfetti(72);
     burstSparkles(RIM_X, RIM_Y, 44, 118); sfx("rainbowMake");
-    showBanner("大当たり！ x3", "お年玉 いっぱい！", 2.3);
+    showBanner("大当たり！ x3",
+               shot.zone === "3" ? "超特大お年玉！" : "お年玉 いっぱい！", 2.3);
   } else if (shot.rainbow) {
     burstOtoshidama(completed ? 32 : 17);
     burstConfetti(completed ? 58 : 30);
@@ -1024,8 +1047,13 @@ function onMake() {
     burstSparkles(RIM_X, RIM_Y, 26, 84); sfx("fanfare");
     showBanner("レインボーひつじ x2！", "", 1.9);
   }
-  /* rainbow sheep from 3-point range: one huge otoshidama drops */
-  if (shot.rainbowSheep && shot.zone === "3") burstBigOtoshidama();
+  /* rainbow sheep from 3-point range: one huge otoshidama drops --
+     and if that 3P was itself a rainbow shot, one SUPER-huge
+     otoshidama (scale 5.2, bigger than the huge 3.4) instead */
+  if (shot.rainbowSheep && shot.zone === "3") {
+    if (shot.rainbow) burstSuperBigOtoshidama();
+    else burstBigOtoshidama();
+  }
   if (G.made >= TOTAL) { finishGame(false); }
   else if (G.timeUpPending) { finishGame(true); }  /* buzzer beater counted, then time up */
   else { G.idx++; G.state = "scored"; shot.t = 0; }
@@ -1058,7 +1086,7 @@ function update(dt) {
     o.sway += dt * 3.1;
     o.x += (o.vx + Math.sin(o.sway) * (o.big ? 7 : 24)) * dt;
     o.y += o.vy * dt; o.r += o.vr * dt;
-    if (o.y > H + 20 + 50 * o.s) G.otoshidama.splice(oi, 1);
+    if (o.y > H + 24 + 20 * o.s) G.otoshidama.splice(oi, 1);
   }
   for (var si = G.sparkles.length - 1; si >= 0; si--) {
     var spk = G.sparkles[si];
@@ -1897,7 +1925,14 @@ function drawOtoshidama() {
   G.otoshidama.forEach(function (o) {
     ctx.save();
     ctx.translate(o.x, o.y); ctx.rotate(o.r); ctx.scale(o.s, o.s);
-    if (o.big) {   /* golden glow so the huge one reads as the prize */
+    if (o.super) { /* rainbow halo so the super-huge one reads as THE prize */
+      var sGlow = ctx.createRadialGradient(0, 0, 6, 0, 0, 32);
+      sGlow.addColorStop(0, "rgba(255,224,120,.9)");
+      sGlow.addColorStop(0.55, "rgba(255,150,190,.45)");
+      sGlow.addColorStop(1, "rgba(150,180,255,0)");
+      ctx.fillStyle = sGlow;
+      ctx.beginPath(); ctx.arc(0, 0, 32, 0, Math.PI * 2); ctx.fill();
+    } else if (o.big) {   /* golden glow so the huge one reads as the prize */
       var glow = ctx.createRadialGradient(0, 0, 6, 0, 0, 34);
       glow.addColorStop(0, "rgba(255,224,120,.85)");
       glow.addColorStop(1, "rgba(255,224,120,0)");
@@ -2474,6 +2509,7 @@ window.__hitsuji = { G: G, boy: boy, sheep: sheep, gauge: gauge, shot: shot, pre
                      buildMessageUrl: buildMessageUrl,
                      TIME_LIMIT: TIME_LIMIT, remainingTime: remainingTime, finishGame: finishGame,
                      burstOtoshidama: burstOtoshidama, burstBigOtoshidama: burstBigOtoshidama,
+                     burstSuperBigOtoshidama: burstSuperBigOtoshidama, onMake: onMake,
                      shotOutcome: shotOutcome, showBanner: showBanner,
                      bgm: bgm, setBgmMode: setBgmMode, bgmBpm: bgmBpm,
                      RAINBOW_HALF: RAINBOW_HALF, GAUGE_LATENCY: GAUGE_LATENCY,
