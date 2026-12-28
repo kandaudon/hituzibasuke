@@ -1401,13 +1401,14 @@ function drawTitle() {
   /* optional personal message from ?message=... (nothing drawn without it) */
   drawTitleMessage();
   ctx.globalAlpha = 0.82 + Math.sin(G.t * 3.6) * 0.18; {
-    rr(W / 2 - 104, FLOOR + 38, 208, 50, 25);
+    rr(W / 2 - 104, FLOOR + 28, 208, 50, 25);
     ctx.fillStyle = "#d63a3a"; ctx.fill();
     ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3; ctx.stroke();
-    text("TAP TO PLAY", W / 2, FLOOR + 64, 23, "#ffffff", "center", "800");
+    text("TAP TO PLAY", W / 2, FLOOR + 54, 23, "#ffffff", "center", "800");
   }
   ctx.globalAlpha = 1;
-  text("HIGH SCORE  " + (high ? high.score : "---"), W / 2, FLOOR + 112, 18, "#ffe9c9", "center", "800");
+  text("HIGH SCORE  " + (high ? high.score : "---"), W / 2, FLOOR + 94, 17, "#ffe9c9", "center", "800");
+  text("© 2027 kandaudon", W / 2, FLOOR + 113, 12, "rgba(255,233,201,.8)", "center", "700");
 }
 
 function drawResult() {
