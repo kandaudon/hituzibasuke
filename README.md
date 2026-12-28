@@ -1,0 +1,29 @@
+# ひつじバスケ / Hitsuji Basket
+
+年賀状代わりのブラウザゲームです。まるっこいひつじ10匹を捕まえて、バスケットゴールに入れてください。
+A New Year card browser game. Catch ten round sheep and shoot them into the basketball hoop.
+
+## 遊び方 / How to play
+
+- 画面タップ、またはスペースキーだけで遊べます。
+  Play with screen taps or the Space key alone.
+- 追いかけ中はタップで左右反転し、ひつじの後ろから追いつくと捕まえられます。正面からぶつかると飛び越えられます。
+  While chasing, tap to reverse direction and catch the sheep from behind. Head-on, it hops over you.
+- ドリブル中は短いタップで進む向きを切り替え、長押しでシュートゲージを出して、良い位置で離してください。
+  While dribbling, short-tap to change direction; long-press for the shot gauge and release in the centre.
+- 3ポイントは3点、2ポイントとダンクは2点です。時間制限とボーナスポイントはありません。
+  Three-pointers score 3; two-pointers and dunks score 2. There is no time limit and no time bonus.
+
+## タイトルメッセージ / Title message
+
+URLに `?message=` を付けると、タイトル画面にメッセージを表示できます。`%0A` で改行できます。
+Add `?message=` to the URL to show a message on the title screen. Use `%0A` for a line break.
+
+```text
+https://kandaudon.github.io/hituzibasuke/?message=たろうさんへ%0A今年もバスケしよう！
+```
+
+## 動作環境 / Requirements
+
+スマートフォンの縦長画面向けです。PCのブラウザでも遊べます。HIGH SCOREはブラウザ内に保存されます。
+Designed for portrait phones; also playable in a desktop browser. The high score is stored in your browser.
