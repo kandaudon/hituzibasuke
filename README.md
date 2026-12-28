@@ -11,8 +11,10 @@ A New Year card browser game. Catch ten round sheep and shoot them into the bask
   While chasing, tap to reverse direction and catch the sheep from behind. Head-on, it hops over you.
 - ドリブル中は短いタップで進む向きを切り替え、長押しでシュートゲージを出して、良い位置で離してください。
   While dribbling, short-tap to change direction; long-press for the shot gauge and release in the centre.
-- 3ポイントは3点、2ポイントとダンクは2点です。時間制限とボーナスポイントはありません。
-  Three-pointers score 3; two-pointers and dunks score 2. There is no time limit and no time bonus.
+- 3ポイントは3点、2ポイントとダンクは2点です。120秒のカウントダウンで、時間切れはゲームオーバー。残り時間は得点に影響しません。
+  Three-pointers score 3; two-pointers and dunks score 2. You have 120 seconds; running out of time is game over, and remaining time does not affect the score.
+- ゲージのちょうど真ん中で離すとレインボーシュートになります。3P・2P・ダンクすべてで決めると次のひつじがレインボーひつじになり、入れると得点2倍、レインボーシュートなら3倍です。
+  Release at the exact centre of the gauge for a rainbow shot. Make one from 3P, 2P and dunk range and the next sheep becomes a rainbow sheep, worth double points, or triple with a rainbow shot.
 
 ## タイトルメッセージ / Title message
 

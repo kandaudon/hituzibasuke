@@ -158,6 +158,8 @@
    ひつじバスケ — New Year card basketball game
    Chase (tap flip) -> dribble (short tap toggle) ->
    shoot (long press gauge, release). Space works like tap.
+   120-second countdown: make all 10 sheep before time runs out.
+   Time up is game over; leftover time adds no points.
    ============================================================ */
 var W = 420, H = 740;
 var FLOOR = 618;              // ground line (feet)
@@ -165,6 +167,7 @@ var LEFT = 34, RIGHT = 388;   // court bounds for runners
 var RIM_X = 330, RIM_Y = 238; // hoop rim centre
 var DUNK_X = 292, THREE_X = 148; // zone boundaries (boy x)
 var TOTAL = 10;
+var TIME_LIMIT = 120;   // seconds; countdown to game over
 var LS_KEY = "hitsuji-basket-highscore";
 
 var canvas = document.getElementById("game");
@@ -401,7 +404,18 @@ var high = loadHigh();
 
 /* ---------- audio (tiny beeps, after first interaction) ---------- */
 var audioCtx = null, muted = false;
+/* iPhone silent switch: on supporting browsers (Safari), declaring the
+   audio session as "playback" lets Web Audio sound even when the
+   hardware silent switch is on. Called from user gestures via
+   ensureAudio(). The in-game mute button still silences everything:
+   beep() checks `muted` and the BGM gain goes to 0. */
+function configureAudioSession() {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+  } catch (e) {}
+}
 function ensureAudio() {
+  configureAudioSession();
   if (!audioCtx) {
     try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
   }
@@ -434,6 +448,29 @@ function sfx(name) {
     setTimeout(function(){ beep(1500, 0.22, "triangle", 0.06, 520); }, 60);
     setTimeout(function(){ beep(1046, 0.2, "triangle", 0.08); }, 190);
   }
+  else if (name === "rainbow") {
+    [784, 988, 1175, 1568, 2093].forEach(function (f, i) {
+      setTimeout(function () { beep(f, 0.22, "triangle", 0.07); }, i * 55);
+    });
+  }
+  else if (name === "rainbowSheep") {
+    [659, 784, 988, 1318, 1568].forEach(function (f, i) {
+      setTimeout(function () { beep(f, 0.34, "triangle", 0.09); }, i * 110);
+    });
+  }
+  else if (name === "rainbowMake") {
+    [523, 659, 784, 1046, 1318, 1568].forEach(function (f, i) {
+      setTimeout(function () { beep(f, 0.36, "triangle", 0.095); }, i * 95);
+    });
+    [2093, 2637, 2093, 3136].forEach(function (f, i) {
+      setTimeout(function () { beep(f, 0.16, "sine", 0.05); }, 240 + i * 120);
+    });
+  }
+  else if (name === "count") beep(880, 0.09, "square", 0.035);
+  else if (name === "buzzer") {
+    beep(196, 0.75, "square", 0.085);
+    beep(147, 0.75, "square", 0.06);
+  }
   else if (name === "fanfare") {
     [523, 659, 784, 1046].forEach(function (f, i) {
       setTimeout(function () { beep(f, 0.26, "triangle", 0.09); }, i * 130);
@@ -445,9 +482,12 @@ function sfx(name) {
    uplifting riff, composed for this game. Plays only during gameplay:
    silent on the title screen, stops on the result screen. */
 var BGM_BPM = 172;
+var BGM_TENSE_BPM = 92;          // rainbow sheep: slow, tense arrangement
 var BGM_STEPS = 64;              // 4 bars of 16th notes, seamless loop
 var bgmGain = null, bgmDist = null, noiseBuf = null;
-var bgm = { playing: false, step: 0, nextTime: 0, timer: null, sources: [] };
+var bgm = { playing: false, step: 0, nextTime: 0, timer: null, sources: [],
+            mode: "normal" };    // normal | tense (rainbow sheep)
+function bgmBpm() { return bgm.mode === "tense" ? BGM_TENSE_BPM : BGM_BPM; }
 /* chord roots (MIDI): E - B - C#m - A */
 var BGM_CHORDS = [52, 47, 49, 45];
 /* lead riff: one note per 8th note, 8 per bar (0 = rest) */
@@ -456,6 +496,17 @@ var BGM_RIFF = [
   78, 75, 78, 83, 78, 75, 78, 80,
   76, 80, 85, 80, 76, 80, 83, 80,
   81, 80, 76, 78, 80, 83, 81, 80
+];
+/* tense arrangement (rainbow sheep): Em - Em - C - B7, slow heartbeat
+   pulse, clock ticks, a low pad and a sparse minor arpeggio that ends
+   unresolved, so the shot feels like a held breath. */
+var BGM_TENSE_CHORDS = [52, 52, 48, 47];
+var BGM_TENSE_PAD = [[0, 3, 7, 12], [0, 3, 7, 12], [0, 4, 7, 12], [0, 4, 7, 10]];
+var BGM_TENSE_ARP = [              /* semitone offsets, at steps 0/6/10/14 */
+  [24, 19, 15, 19],
+  [24, 19, 15, 22],
+  [24, 19, 16, 19],
+  [24, 18, 15, 22]                 /* tritone + unresolved top note */
 ];
 function midiHz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 function bgmSetup() {
@@ -505,7 +556,39 @@ function bgmNoise(t, dur, vol, filterType, freq) {
   bgmTrack(s);
   s.start(t); s.stop(t + dur + 0.02);
 }
+function bgmScheduleTenseStep(step, t) {
+  var bar = Math.floor(step / 16), s16 = step % 16;
+  var root = BGM_TENSE_CHORDS[bar];
+  var stepDur = 60 / BGM_TENSE_BPM / 4;
+  /* heartbeat: a deep double-thump each bar, an extra beat late in
+     the loop as the tension builds */
+  if (s16 === 0) bgmTone(36, t, 0.22, "sine", 0.55, bgmGain, 41);
+  if (s16 === 3) bgmTone(36, t, 0.18, "sine", 0.34, bgmGain, 41);
+  if (bar >= 2 && s16 === 8) bgmTone(36, t, 0.2, "sine", 0.44, bgmGain, 41);
+  if (bar === 3 && s16 === 11) bgmTone(36, t, 0.18, "sine", 0.38, bgmGain, 41);
+  /* clock ticks, growing a little louder bar by bar */
+  if (s16 % 4 === 0) bgmNoise(t, 0.03, 0.035 + bar * 0.012, "highpass", 9200);
+  else if (s16 % 4 === 2) bgmNoise(t, 0.025, 0.018 + bar * 0.008, "highpass", 9200);
+  /* low drone + sustained minor pad for the whole bar */
+  if (s16 === 0) {
+    bgmTone(root - 24, t, stepDur * 15, "triangle", 0.17, bgmGain);
+    bgmTone(root - 12, t, stepDur * 15, "sawtooth", 0.035, bgmDist);
+    BGM_TENSE_PAD[bar].forEach(function (iv) {
+      bgmTone(root + iv, t, stepDur * 15, "sawtooth", 0.016, bgmDist);
+    });
+  }
+  /* low string pulse on the off-beats */
+  if (s16 % 4 === 2) bgmTone(root - 12, t, stepDur * 1.6, "sawtooth", 0.045, bgmDist);
+  /* sparse bell-like arpeggio, lots of air between notes */
+  var arpAt = [0, 6, 10, 14].indexOf(s16);
+  if (arpAt >= 0) {
+    var note = root + BGM_TENSE_ARP[bar][arpAt];
+    bgmTone(note, t, stepDur * 3.2, "triangle", 0.075, bgmGain);
+    bgmTone(note + 12, t, stepDur * 2.2, "sine", 0.022, bgmGain);
+  }
+}
 function bgmScheduleStep(step, t) {
+  if (bgm.mode === "tense") { bgmScheduleTenseStep(step, t); return; }
   var bar = Math.floor(step / 16), s16 = step % 16;
   var root = BGM_CHORDS[bar];
   var stepDur = 60 / BGM_BPM / 4;
@@ -536,7 +619,7 @@ function bgmScheduleStep(step, t) {
   }
 }
 function bgmTick() {
-  var stepDur = 60 / BGM_BPM / 4;
+  var stepDur = 60 / bgmBpm() / 4;
   while (bgm.nextTime < audioCtx.currentTime + 0.12) {
     bgmScheduleStep(bgm.step, bgm.nextTime);
     bgm.nextTime += stepDur;
@@ -560,6 +643,18 @@ function stopBGM() {
   bgm.sources.slice().forEach(function (s) { try { s.stop(); } catch (e) {} });
   bgm.sources = [];
 }
+/* switch arrangement (normal <-> tense). Restarts the loop cleanly at
+   bar 1 so the change lands as a clear musical cue, never two loops. */
+function setBgmMode(mode) {
+  if (bgm.mode === mode) return;
+  bgm.mode = mode;
+  if (!bgm.playing || !audioCtx) return;
+  bgm.sources.slice().forEach(function (s) { try { s.stop(); } catch (e) {} });
+  bgm.sources = [];
+  bgm.step = 0;
+  bgm.nextTime = audioCtx.currentTime + 0.05;
+  bgmTick();
+}
 var muteBtn = document.getElementById("mute");
 muteBtn.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
 muteBtn.addEventListener("click", function (e) {
@@ -577,6 +672,11 @@ var RIBBONS = ["#e5484d", "#f2a03d", "#3d9be9", "#53b06a", "#9b6dd6",
                "#ef7fb1", "#e5484d", "#2bb3a3", "#f2c94c", "#d63d7a"];
 var WOOL = ["#ffffff", "#fff6e8", "#fdfdfd", "#f4f8ff", "#fff2f2",
             "#ffffff", "#fff9e6", "#f6fff4", "#ffffff", "#fdf4ff"];
+var RAINBOW_COLORS = ["#e5484d", "#f28c28", "#f2c94c", "#53b06a",
+                      "#3d9be9", "#5b6ee1", "#9b6dd6"];
+var RAINBOW_PASTEL = ["#ffb3b8", "#ffd0a3", "#fff0a8", "#b8e6c3",
+                      "#a8d8f8", "#b9c2f5", "#ddc2f5", "#ffc7dd", "#ffe9a8"];
+var RAINBOW_HALF = 0.032;   /* narrow exact-centre zone of the gauge */
 
 /* ---------- game state ---------- */
 var G = {
@@ -584,7 +684,16 @@ var G = {
   t: 0,                  // global clock for animation
   score: 0, threes: 0, made: 0, idx: 0,
   time: 0, clearTime: 0, newRecord: false,
-  hintT: 0, resultT: 0, popup: null, confetti: []
+  timedOut: false, timeUpPending: false, lastCountSec: TIME_LIMIT,
+  hintT: 0, resultT: 0, popup: null, confetti: [],
+  /* rainbow: collect a rainbow shot in dunk + 2P + 3P, then the next
+     sheep is a rainbow sheep (make = x2, rainbow make = x3). Shooting
+     with the rainbow sheep clears the three flags. */
+  rainbowFlags: { dunk: false, "2": false, "3": false },
+  pendingRainbow: false, currentRainbow: false, rainbowIdxs: [],
+  banner: null, otoshidama: [], sparkles: [],
+  shakeT: 0, shakeDur: 0.6, shakeAmp: 0,   /* screen shake on a rainbow make */
+  cheerT: 0, cheerText: ""                 /* background sheep cheer, make or miss */
 };
 var boy = { x: 120, dir: 1, run: 0, jumpY: 0, crouch: 0 };
 var sheep = {
@@ -593,7 +702,8 @@ var sheep = {
   rot: 0, squash: 0, face: "run"
 };
 var shot = { t: 0, dur: 0.7, sx: 0, sy: 0, ex: 0, ey: 0, make: false, dunk: false, pts: 2, phase: "fly", vx: 0, vy: 0, x: 0, y: 0,
-             boyX0: 0, impactT: 9, sheepVy: 0 };
+             boyX0: 0, impactT: 9, sheepVy: 0,
+             rainbow: false, rainbowSheep: false, zone: "2", mult: 1, trail: [] };
 /* hoop reaction (shake / rim bend / net swing) + boy dunk pose */
 var hoop = { shake: 0, rimDrop: 0, netAmp: 0, netStretch: 0 };
 var boyPose = { lean: 0, stretch: 1 };
@@ -612,7 +722,65 @@ var BOY_SPEED = 298;
 function zoneOf(x) { return x >= DUNK_X ? "dunk" : (x >= THREE_X ? "2" : "3"); }
 
 /* ---------- flow ---------- */
+function showBanner(main, sub, dur) {
+  G.banner = { main: main, sub: sub || "", t: 0, dur: dur || 2.2 };
+}
+function burstOtoshidama(n) {
+  for (var i = 0; i < n; i++) {
+    G.otoshidama.push({
+      x: 16 + Math.random() * (W - 32), y: -30 - Math.random() * 210,
+      vx: (Math.random() - 0.5) * 26, vy: 128 + Math.random() * 108,
+      r: (Math.random() - 0.5) * 0.7, vr: (Math.random() - 0.5) * 2.4,
+      s: 0.72 + Math.random() * 0.42, sway: Math.random() * Math.PI * 2
+    });
+  }
+  while (G.otoshidama.length > 110) {
+    var drop = 0;
+    for (var i = 0; i < G.otoshidama.length; i++) {
+      if (!G.otoshidama[i].big) { drop = i; break; }  /* never drop the huge one */
+    }
+    G.otoshidama.splice(drop, 1);
+  }
+}
+function burstBigOtoshidama() {
+  /* one huge otoshidama, dropped centre-screen (rainbow sheep 3P) */
+  G.otoshidama.push({
+    x: W / 2, y: -64, vx: 0, vy: 238,
+    r: -0.06, vr: 0.14, s: 3.4, sway: 0, big: true
+  });
+}
+function startShake(amp, dur) {
+  G.shakeAmp = amp; G.shakeDur = dur; G.shakeT = dur;
+}
+/* the moment a shot's outcome is decided (through the hoop, or off the rim):
+   background sheep cheer either way, and a rainbow make shakes the screen.
+   A rainbow sheep that misses is still in play (same sheep, x2/x3 still
+   live), so the tense arrangement keeps playing uninterrupted until it
+   finally goes in (or time runs out and finishGame stops the BGM). */
+function shotOutcome(make) {
+  if (!make && shot.rainbowSheep) setBgmMode("tense");  /* no-op: loop continues */
+  else setBgmMode("normal");   /* result decided: tense rainbow BGM ends here */
+  G.cheerT = 2.4;
+  G.cheerText = make ? "わーい！" : "がんばれー！";
+  if (make && shot.rainbow) startShake(shot.rainbowSheep ? 11 : 8, 0.6);
+}
+function burstSparkles(x, y, n, spread) {
+  for (var i = 0; i < n; i++) {
+    var a = Math.random() * Math.PI * 2, v = 18 + Math.random() * (spread || 60);
+    G.sparkles.push({
+      x: x + (Math.random() - 0.5) * 36, y: y + (Math.random() - 0.5) * 36,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v - 26,
+      t: 0, life: 0.5 + Math.random() * 0.5,
+      s: 3.5 + Math.random() * 5.5,
+      c: ["#ffffff", "#f2c94c"].concat(RAINBOW_COLORS)[Math.floor(Math.random() * 9)]
+    });
+  }
+  if (G.sparkles.length > 180) G.sparkles.splice(0, G.sparkles.length - 180);
+}
 function spawnSheep() {
+  G.currentRainbow = G.pendingRainbow;
+  G.pendingRainbow = false;
+  if (G.currentRainbow && G.rainbowIdxs.indexOf(G.idx) < 0) G.rainbowIdxs.push(G.idx);
   var fromLeft = (G.idx % 2 === 0);
   if (fromLeft) { boy.x = 92; boy.dir = 1; sheep.x = 228; sheep.dir = 1; }
   else { boy.x = 330; boy.dir = -1; sheep.x = 194; sheep.dir = -1; }
@@ -623,26 +791,49 @@ function spawnSheep() {
   boy.jumpY = 0; boy.crouch = 0;
   boyPose.lean = 0; boyPose.stretch = 1;
   hoop.shake = 0; hoop.rimDrop = 0; hoop.netAmp = 0; hoop.netStretch = 0;
+  shot.trail = [];
   G.state = "chase";
+  setBgmMode(G.currentRainbow ? "tense" : "normal");
+  if (G.currentRainbow) {
+    showBanner("レインボーひつじ登場！", "入れると x2　虹シュートで x3", 2.4);
+    burstSparkles(sheep.x, FLOOR - 58, 30, 78);
+    burstConfetti(26);
+    sfx("rainbowSheep");
+  }
 }
 function startGame() {
   G.score = 0; G.threes = 0; G.made = 0; G.idx = 0;
   G.time = 0; G.clearTime = 0; G.newRecord = false;
-  G.hintT = 3.2; G.popup = null;
+  G.timedOut = false; G.timeUpPending = false; G.lastCountSec = TIME_LIMIT;
+  G.hintT = 3.2; G.popup = null; G.banner = null;
+  G.rainbowFlags = { dunk: false, "2": false, "3": false };
+  G.pendingRainbow = false; G.currentRainbow = false; G.rainbowIdxs = [];
+  G.otoshidama = []; G.sparkles = [];
+  G.shakeT = 0; G.cheerT = 0; G.cheerText = "";
+  shot.rainbow = false; shot.rainbowSheep = false; shot.mult = 1; shot.trail = [];
   spawnSheep();
   startBGM();                    /* gameplay only; title stays silent */
 }
-function finishGame() {
+function remainingTime() { return Math.max(0, TIME_LIMIT - G.time); }
+function finishGame(timedOut) {
+  G.timedOut = !!timedOut;
+  G.timeUpPending = false;
   G.clearTime = G.time;
-  /* no time limit and no time bonus: score is shot points only.
-     Elapsed time is kept purely as a record / tie-breaker. */
-  G.newRecord = !high || G.score > high.score ||
-                (G.score === high.score && G.clearTime < high.time);
+  /* Score is shot points only: leftover time adds nothing, and it
+     does not break high-score ties either. */
+  G.newRecord = !high || G.score > high.score;
   if (G.newRecord) { high = { score: G.score, time: G.clearTime }; saveHigh(high.score, high.time); }
   G.state = "result"; G.resultT = 0;
+  boy.jumpY = 0; boy.crouch = 0; boyPose.lean = 0; boyPose.stretch = 1;
   stopBGM();                     /* result screen: BGM off */
-  burstConfetti(90);
-  sfx("fanfare");
+  setBgmMode("normal");
+  if (G.timedOut) {
+    G.banner = null;
+    sfx("buzzer");
+  } else {
+    burstConfetti(90);
+    sfx("fanfare");
+  }
 }
 function burstConfetti(n) {
   for (var i = 0; i < n; i++) {
@@ -707,6 +898,8 @@ document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
 
 /* ---------- shooting ---------- */
 function startGauge() {
+  boy.dir = 1;                   /* face the goal (right) for the shot */
+  sheep.dir = 1;
   gauge.zone = zoneOf(boy.x);
   gauge.p = 0; gauge.dir = 1;
   /* guaranteed-make centre zone is twice as wide as before
@@ -719,8 +912,10 @@ function startGauge() {
 }
 function releaseShot() {
   var d = Math.abs(gauge.p - 0.5);
+  var rainbow = d <= RAINBOW_HALF;                          // exact centre: rainbow shot
   var make;
-  if (d <= gauge.centre) make = true;                       // centre: guaranteed
+  if (rainbow) make = true;
+  else if (d <= gauge.centre) make = true;                  // centre: guaranteed
   else if (d <= gauge.centre + 0.15) {                      // rim bounce: probability
     var base = gauge.zone === "dunk" ? 0.85 : gauge.zone === "2" ? 0.62 : 0.42;
     var fall = 1 - (d - gauge.centre) / 0.15;
@@ -729,12 +924,21 @@ function releaseShot() {
   shot.make = make;
   shot.dunk = gauge.zone === "dunk";
   shot.pts = gauge.zone === "3" ? 3 : 2;
+  shot.zone = gauge.zone;
+  shot.rainbow = rainbow;
+  shot.rainbowSheep = G.currentRainbow;
+  shot.mult = shot.rainbowSheep ? (rainbow ? 3 : 2) : 1;
+  shot.trail = [];
+  /* shooting with the rainbow sheep consumes / clears the three flags;
+     this shot itself does not re-light its zone */
+  if (shot.rainbowSheep) G.rainbowFlags = { dunk: false, "2": false, "3": false };
   shot.t = 0; shot.impactT = 9; shot.sheepVy = 0;
+  boy.dir = 1;                   /* keep facing the goal through the shot */
+  sheep.dir = 1;
   shot.sx = boy.x + boy.dir * 20; shot.sy = FLOOR - 122 + boy.crouch * 8;
   shot.x = shot.sx; shot.y = shot.sy;
   if (shot.dunk) {
     /* dunk sequence: big running jump -> slam -> hang on rim -> land */
-    boy.dir = 1;                       /* always attack the rim */
     shot.boyX0 = boy.x;
     shot.phase = "dunkJump"; shot.dur = 0.38;
     shot.ex = RIM_X; shot.ey = RIM_Y - 38;   /* sheep held above the rim */
@@ -749,17 +953,59 @@ function releaseShot() {
   boy.crouch = 0;
   G.state = "shot";
   sfx("shoot");   /* dunk impact sound fires at the slam, not the release */
+  if (rainbow) {
+    sfx("rainbow");
+    burstSparkles(shot.sx, shot.sy, 22, 66);
+    showBanner(shot.rainbowSheep ? "虹ひつじの虹シュート！" : "レインボーシュート！",
+               shot.rainbowSheep ? "入れば x3！" : "", 1.5);
+  }
 }
 function onMake() {
   G.made++;
   if (shot.pts === 3) G.threes++;
-  G.score += shot.pts;
-  G.popup = { text: "+" + shot.pts, t: 0, x: RIM_X - 6, y: RIM_Y - 46 };
+  var awarded = shot.pts * shot.mult;
+  G.score += awarded;
+  G.popup = { text: "+" + awarded + (shot.mult > 1 ? "  x" + shot.mult + "!" : ""),
+              t: 0, x: RIM_X - 6, y: RIM_Y - 46,
+              size: (shot.rainbow || shot.mult > 1) ? 32 : 26,
+              rainbow: shot.rainbow || shot.rainbowSheep };
   sfx("swish");
-  if (G.made >= TOTAL) { finishGame(); }
+  /* rainbow flag for this zone (not for the rainbow sheep's own shot) */
+  var completed = false;
+  if (shot.rainbow && !shot.rainbowSheep) {
+    G.rainbowFlags[shot.zone] = true;
+    if (G.rainbowFlags.dunk && G.rainbowFlags["2"] && G.rainbowFlags["3"] &&
+        !G.pendingRainbow) {
+      G.pendingRainbow = true;
+      completed = true;
+    }
+  }
+  /* very auspicious: otoshidama rain */
+  if (shot.rainbow && shot.rainbowSheep) {
+    burstOtoshidama(46); burstConfetti(72);
+    burstSparkles(RIM_X, RIM_Y, 44, 118); sfx("rainbowMake");
+    showBanner("大当たり！ x3", "お年玉 いっぱい！", 2.3);
+  } else if (shot.rainbow) {
+    burstOtoshidama(completed ? 32 : 17);
+    burstConfetti(completed ? 58 : 30);
+    burstSparkles(RIM_X, RIM_Y, 32, 96); sfx("rainbowMake");
+    if (completed) {
+      showBanner("レインボー条件 獲得！",
+                 G.made >= TOTAL ? "おめでとう！" : "つぎのひつじは レインボー！", 2.8);
+    }
+  } else if (shot.rainbowSheep) {
+    burstOtoshidama(9); burstConfetti(32);
+    burstSparkles(RIM_X, RIM_Y, 26, 84); sfx("fanfare");
+    showBanner("レインボーひつじ x2！", "", 1.9);
+  }
+  /* rainbow sheep from 3-point range: one huge otoshidama drops */
+  if (shot.rainbowSheep && shot.zone === "3") burstBigOtoshidama();
+  if (G.made >= TOTAL) { finishGame(false); }
+  else if (G.timeUpPending) { finishGame(true); }  /* buzzer beater counted, then time up */
   else { G.idx++; G.state = "scored"; shot.t = 0; }
 }
 function onMissLand() {
+  if (G.timeUpPending) { finishGame(true); return; }
   G.state = "rebound";
   sheep.wobble = 0.65; sheep.face = "dizzy";
   sheep.dir = sheep.x >= boy.x ? 1 : -1;
@@ -777,6 +1023,43 @@ function update(dt) {
     if (c.y > H + 24) G.confetti.splice(i, 1);
   }
   if (G.popup) { G.popup.t += dt; if (G.popup.t > 1.1) G.popup = null; }
+  if (G.banner) { G.banner.t += dt; if (G.banner.t > G.banner.dur) G.banner = null; }
+  if (G.shakeT > 0) G.shakeT = Math.max(0, G.shakeT - dt);
+  if (G.cheerT > 0) G.cheerT = Math.max(0, G.cheerT - dt);
+  for (var oi = G.otoshidama.length - 1; oi >= 0; oi--) {
+    var o = G.otoshidama[oi];
+    o.sway += dt * 3.1;
+    o.x += (o.vx + Math.sin(o.sway) * (o.big ? 7 : 24)) * dt;
+    o.y += o.vy * dt; o.r += o.vr * dt;
+    if (o.y > H + 20 + 50 * o.s) G.otoshidama.splice(oi, 1);
+  }
+  for (var si = G.sparkles.length - 1; si >= 0; si--) {
+    var spk = G.sparkles[si];
+    spk.t += dt; spk.x += spk.vx * dt; spk.y += spk.vy * dt; spk.vy -= 18 * dt;
+    if (spk.t > spk.life) G.sparkles.splice(si, 1);
+  }
+  for (var ti = shot.trail.length - 1; ti >= 0; ti--) {
+    shot.trail[ti].age += dt;
+    if (shot.trail[ti].age > 0.62) shot.trail.splice(ti, 1);
+  }
+  /* rainbow trail + sparkles while the sheep flies */
+  if (G.state === "shot" && (shot.rainbow || shot.rainbowSheep)) {
+    shot.trail.push({ x: shot.x, y: shot.y, age: 0 });
+    if (shot.trail.length > 44) shot.trail.shift();
+    if (Math.random() < dt * (shot.rainbow ? 58 : 30)) {
+      burstSparkles(shot.x, shot.y, 1, 34);
+    }
+  }
+  /* a rainbow sheep sparkles wherever it is */
+  if (G.currentRainbow && Math.random() < dt * 20) {
+    if (G.state === "chase" || G.state === "rebound") {
+      burstSparkles(sheep.x, FLOOR - 34 + sheep.yOff, 1, 30);
+    } else if (G.state === "dribble") {
+      burstSparkles(sheep.x, FLOOR - 44, 1, 30);
+    } else if (G.state === "gauge") {
+      burstSparkles(boy.x + boy.dir * 20, FLOOR - 122, 1, 30);
+    }
+  }
   /* hoop reaction decays (rim spring-back, net settle) */
   hoop.shake = Math.max(0, hoop.shake - dt * 2.6);
   hoop.netAmp = Math.max(0, hoop.netAmp - dt * 1.7);
@@ -787,10 +1070,23 @@ function update(dt) {
   shot.impactT += dt;
   if (G.state === "title" || G.state === "result") {
     if (G.state === "result") G.resultT += dt;
-    if (Math.random() < dt * 2.2 && G.confetti.length < 46) burstConfetti(2);
+    if (!G.timedOut && Math.random() < dt * 2.2 && G.confetti.length < 46) burstConfetti(2);
     return;
   }
   G.time += dt;
+  /* 120-second countdown: expiry is game over. A shot already released
+     when time expires (buzzer beater) is allowed to resolve first;
+     its points count, then the game ends in onMake / onMissLand. */
+  var remain = TIME_LIMIT - G.time;
+  if (remain > 0) {
+    var sec = Math.ceil(remain);
+    if (sec <= 5 && sec < G.lastCountSec) { G.lastCountSec = sec; sfx("count"); }
+  } else if (G.state === "shot") {
+    G.timeUpPending = true;
+  } else {
+    finishGame(true);
+    return;
+  }
   if (G.hintT > 0) G.hintT -= dt;
   boy.run += dt * 11;
 
@@ -803,6 +1099,7 @@ function update(dt) {
     sheep.x = boy.x + boy.dir * 30;
     sheep.dir = boy.dir;
   } else if (G.state === "gauge") {
+    boy.dir = 1;                 /* aiming at the goal while the gauge runs */
     gauge.p += gauge.dir * gauge.speed * dt;
     if (gauge.p > 1) { gauge.p = 1; gauge.dir = -1; }
     if (gauge.p < 0) { gauge.p = 0; gauge.dir = 1; }
@@ -818,7 +1115,9 @@ function update(dt) {
     if (sheep.wobble <= 0) { sheep.face = "run"; G.state = "chase"; }
   } else if (G.state === "scored") {
     shot.t += dt;
-    if (shot.t > 0.42) spawnSheep();
+    /* linger a little after a rainbow make so the celebration reads */
+    var wait = G.pendingRainbow ? 1.2 : (shot.rainbow ? 0.85 : 0.42);
+    if (shot.t > wait) spawnSheep();
   }
 }
 
@@ -891,6 +1190,7 @@ function updateChase(dt) {
 }
 
 function updateShot(dt) {
+  boy.dir = 1;                   /* watch the shot toward the goal */
   shot.t += dt;
   var p = Math.min(1, shot.t / shot.dur);
   if (shot.phase === "dunkJump") {
@@ -911,12 +1211,14 @@ function updateShot(dt) {
         hoop.shake = 1; hoop.netAmp = 1; hoop.netStretch = 1;
         shot.impactT = 0;
         G.popup = { text: "DUNK!", t: 0, x: RIM_X - 34, y: RIM_Y - 78, size: 34 };
+        shotOutcome(true);
         sfx("dunk");
       } else {
         /* stuffed by the rim: sheep deflects away, boy falls */
         shot.phase = "bounce"; shot.t = 0;
         shot.vx = -(120 + Math.random() * 60); shot.vy = -150;
         hoop.shake = 0.7; shot.impactT = 0;
+        shotOutcome(false);
         sfx("clang");
       }
     }
@@ -964,6 +1266,7 @@ function updateShot(dt) {
     if (p >= 1) {
       if (shot.make) {
         shot.phase = "drop"; shot.t = 0; shot.dur = 0.4;
+        shotOutcome(true);
         hoop.netAmp = Math.max(hoop.netAmp, 0.55);
         hoop.netStretch = Math.max(hoop.netStretch, 0.6);
       } else {
@@ -971,6 +1274,7 @@ function updateShot(dt) {
         shot.vx = (shot.x < RIM_X ? -1 : 1) * (60 + Math.random() * 70);
         shot.vy = -60;
         hoop.shake = Math.max(hoop.shake, 0.45);
+        shotOutcome(false);
         sfx("clang");
       }
     }
@@ -1037,16 +1341,19 @@ function drawBackground(festive) {
   ctx.fillStyle = sun; ctx.fillRect(40, 260, 340, 340);
   circle(210, 430, 46, "#ffdf8e");
   circle(210, 430, 38, "#fff0b8");
-  /* Mt. Fuji */
+  /* Mt. Fuji: sides drawn in, pinched narrower around the 5th station
+     (mid-slope), opening out again toward the foot */
   ctx.beginPath();
-  ctx.moveTo(28, 540); ctx.quadraticCurveTo(140, 392, 196, 378);
-  ctx.lineTo(224, 378); ctx.quadraticCurveTo(282, 394, 392, 540);
+  ctx.moveTo(32, 540);
+  ctx.bezierCurveTo(108, 505, 168, 430, 196, 378);
+  ctx.lineTo(224, 378);
+  ctx.bezierCurveTo(252, 430, 312, 505, 388, 540);
   ctx.closePath(); ctx.fillStyle = "#7d8fc4"; ctx.fill();
   ctx.beginPath();
-  ctx.moveTo(158, 414); ctx.quadraticCurveTo(196, 378, 196, 378);
-  ctx.lineTo(224, 378); ctx.quadraticCurveTo(244, 392, 262, 414);
-  ctx.quadraticCurveTo(238, 402, 224, 416); ctx.quadraticCurveTo(210, 402, 196, 416);
-  ctx.quadraticCurveTo(180, 402, 158, 414);
+  ctx.moveTo(176, 412); ctx.quadraticCurveTo(190, 392, 196, 378);
+  ctx.lineTo(224, 378); ctx.quadraticCurveTo(230, 392, 244, 412);
+  ctx.quadraticCurveTo(232, 401, 224, 414); ctx.quadraticCurveTo(210, 401, 196, 414);
+  ctx.quadraticCurveTo(186, 401, 176, 412);
   ctx.closePath(); ctx.fillStyle = "#ffffff"; ctx.fill();
   /* distant hills */
   ctx.beginPath();
@@ -1186,11 +1493,19 @@ function drawHoop() {
 }
 
 /* ---------- characters ---------- */
-function drawSheep(x, y, s, dir, idx, face, squash, rot) {
+function drawSheep(x, y, s, dir, idx, face, squash, rot, rainbow) {
   /* y = centre of body */
   ctx.save();
   ctx.translate(x, y); ctx.rotate(rot || 0);
   ctx.scale(dir * s * (1 + (squash || 0) * 0.35), s * (1 - (squash || 0) * 0.3));
+  if (rainbow) {
+    /* soft rainbow halo */
+    for (var hi = RAINBOW_COLORS.length - 1; hi >= 0; hi--) {
+      ctx.globalAlpha = 0.13;
+      circle(0, -2, 34 + hi * 3.4, RAINBOW_COLORS[hi]);
+    }
+    ctx.globalAlpha = 1;
+  }
   /* little feet */
   ctx.fillStyle = "#6b4a3a";
   var step = Math.sin(G.t * 14 + idx) * 5;
@@ -1200,9 +1515,11 @@ function drawSheep(x, y, s, dir, idx, face, squash, rot) {
   var wool = WOOL[idx % WOOL.length];
   var puffs = [[0, 0, 30], [-20, -8, 20], [20, -8, 20], [-14, 13, 19], [14, 13, 19],
                [0, -19, 21], [-26, 6, 15], [26, 6, 15], [0, 16, 20]];
-  ctx.fillStyle = wool;
-  puffs.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], p[2], 0, Math.PI * 2); ctx.fill(); });
-  ctx.strokeStyle = "rgba(190,170,160,.55)"; ctx.lineWidth = 1.6;
+  puffs.forEach(function (p, pi) {
+    ctx.fillStyle = rainbow ? RAINBOW_PASTEL[pi % RAINBOW_PASTEL.length] : wool;
+    ctx.beginPath(); ctx.arc(p[0], p[1], p[2], 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.strokeStyle = rainbow ? "rgba(255,255,255,.85)" : "rgba(190,170,160,.55)"; ctx.lineWidth = 1.6;
   puffs.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], p[2], Math.PI * 0.9, Math.PI * 1.7); ctx.stroke(); });
   /* ears */
   ctx.fillStyle = "#f2c9c4";
@@ -1211,11 +1528,11 @@ function drawSheep(x, y, s, dir, idx, face, squash, rot) {
   /* face */
   ctx.fillStyle = "#ffe3d3";
   ctx.beginPath(); ctx.ellipse(4, 2, 16.5, 14.5, 0, 0, Math.PI * 2); ctx.fill();
-  /* ribbon */
-  ctx.fillStyle = RIBBONS[idx % RIBBONS.length];
+  /* ribbon (gold on a rainbow sheep) */
+  ctx.fillStyle = rainbow ? "#f2c94c" : RIBBONS[idx % RIBBONS.length];
   ctx.beginPath(); ctx.ellipse(-8, -27, 8, 5, -0.6, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.ellipse(6, -29, 8, 5, 0.6, 0, Math.PI * 2); ctx.fill();
-  circle(-1, -28, 4, RIBBONS[idx % RIBBONS.length]);
+  circle(-1, -28, 4, rainbow ? "#d63a3a" : RIBBONS[idx % RIBBONS.length]);
   /* eyes / mouth by mood */
   ctx.fillStyle = "#33302e"; ctx.strokeStyle = "#33302e"; ctx.lineWidth = 2; ctx.lineCap = "round";
   if (face === "happy") {
@@ -1261,76 +1578,131 @@ function drawBoy(x, groundY, dir, mode) {
     } else if (mode === "hang") {   /* legs swing while hanging on the rim */
       fx = Math.sin(G.t * 7.5) * 11 + (i ? 8 : -8); fy = -20 - i * 7;
     }
-    ctx.strokeStyle = "#f2c49b"; ctx.lineWidth = 9;
-    ctx.beginPath(); ctx.moveTo(leg[0] * 6, -42); ctx.lineTo(fx, fy - 8); ctx.stroke();
-    /* sock + shoe */
-    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 8;
-    ctx.beginPath(); ctx.moveTo(fx, fy - 14); ctx.lineTo(fx, fy - 8); ctx.stroke();
+    ctx.strokeStyle = "#ffd7ae"; ctx.lineWidth = 11;
+    ctx.beginPath(); ctx.moveTo(leg[0] * 6, -42); ctx.lineTo(fx, fy - 9); ctx.stroke();
+    /* sock + big round basketball shoe */
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 9.5;
+    ctx.beginPath(); ctx.moveTo(fx, fy - 16); ctx.lineTo(fx, fy - 9); ctx.stroke();
     ctx.fillStyle = i ? "#d63a3a" : "#e5484d";
-    rr(fx - 6, fy - 9, 20, 9, 4); ctx.fill();
-    ctx.fillStyle = "#ffffff"; ctx.fillRect(fx - 6, fy - 3, 20, 3);
+    rr(fx - 8, fy - 12, 27, 12, 6); ctx.fill();
+    ctx.strokeStyle = "rgba(150,35,45,.55)"; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    rr(fx - 8, fy - 4.5, 27, 4.5, 2.2); ctx.fill();          /* sole */
+    ctx.beginPath(); ctx.ellipse(fx + 15, fy - 8, 4.5, 3.6, 0, 0, Math.PI * 2); ctx.fill(); /* toe cap */
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(fx + 1, fy - 11); ctx.lineTo(fx + 7, fy - 6); ctx.stroke();  /* lace */
   });
-  /* shorts */
-  ctx.fillStyle = "#d63a3a";
-  rr(-15, -62, 30, 24, 6); ctx.fill();
-  ctx.fillStyle = "#ffffff"; ctx.fillRect(-15, -44, 30, 4);
-  /* jersey with number 2027 */
+  /* shorts: deep red with a white hem */
+  ctx.fillStyle = "#c92f3a";
+  rr(-16, -62, 32, 25, 8); ctx.fill();
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(-16, -43, 32, 4.5);
+  /* red jersey, rounded, with a white collar and armhole trim */
+  ctx.fillStyle = "#e5484d";
+  rr(-19, -95, 38, 41, 14); ctx.fill();
+  ctx.strokeStyle = "#b02a2a"; ctx.lineWidth = 2.5; ctx.stroke();
   ctx.fillStyle = "#ffffff";
-  rr(-17, -97, 34, 39, 9); ctx.fill();
-  ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 3; ctx.stroke();
-  /* arms */
-  ctx.strokeStyle = "#f2c49b"; ctx.lineWidth = 8.5;
+  ctx.beginPath(); ctx.ellipse(0, -93, 11, 6.5, 0, 0, Math.PI); ctx.fill();  /* collar */
+  ctx.beginPath(); ctx.ellipse(-16.5, -86, 4.6, 7.5, 0.35, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(16.5, -86, 4.6, 7.5, -0.35, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(-19, -59, 38, 3.5);                            /* hem stripe */
+  /* round chubby arms with round hands; endpoints unchanged so the
+     dribble / gauge / dunk poses still meet the sheep and the rim */
+  ctx.strokeStyle = "#ffd7ae"; ctx.lineWidth = 10;
+  var hands = [];
   if (mode === "dribble") {
     var push = Math.sin(G.t * 9) * 7;
-    ctx.beginPath(); ctx.moveTo(10, -90); ctx.lineTo(26, -62 + push); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-11, -90); ctx.lineTo(-22, -64 - legSwing * 0.4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, -88); ctx.lineTo(26, -62 + push); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-11, -88); ctx.lineTo(-22, -64 - legSwing * 0.4); ctx.stroke();
+    hands = [[26, -62 + push], [-22, -64 - legSwing * 0.4]];
   } else if (mode === "dunk" || mode === "hang") {
     /* one arm stretched high, holding the sheep / gripping the rim */
-    ctx.beginPath(); ctx.moveTo(10, -90);
+    ctx.beginPath(); ctx.moveTo(10, -88);
     ctx.quadraticCurveTo(23, -128, 29, -163); ctx.stroke();
-    circle(29, -164, 5, "#f2c49b");
     /* other arm flung back for style / balance */
     var wave = mode === "hang" ? Math.sin(G.t * 7.5) * 5 : 0;
-    ctx.beginPath(); ctx.moveTo(-11, -90);
+    ctx.beginPath(); ctx.moveTo(-11, -88);
     ctx.quadraticCurveTo(-26, -80 + wave, -31, -62 + wave); ctx.stroke();
+    hands = [[29, -164], [-31, -62 + wave]];
   } else if (mode === "gauge") {
-    ctx.beginPath(); ctx.moveTo(10, -90); ctx.lineTo(24, -116); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-11, -90); ctx.lineTo(6, -118); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(10, -88); ctx.lineTo(24, -116); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-11, -88); ctx.lineTo(6, -118); ctx.stroke();
+    hands = [[24, -116], [6, -118]];
   } else if (mode === "idle") {
-    ctx.beginPath(); ctx.moveTo(11, -90); ctx.lineTo(19, -62); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-11, -90); ctx.lineTo(-19, -62); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(11, -88); ctx.lineTo(19, -62); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-11, -88); ctx.lineTo(-19, -62); ctx.stroke();
+    hands = [[19, -62], [-19, -62]];
   } else {
-    ctx.beginPath(); ctx.moveTo(11, -90); ctx.lineTo(11 - legSwing * 0.8, -62); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(-11, -90); ctx.lineTo(-11 + legSwing * 0.8, -62); ctx.stroke();
+    /* modest swing so the arms stay off the jersey lettering */
+    ctx.beginPath(); ctx.moveTo(12, -88); ctx.lineTo(13 - legSwing * 0.45, -62); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-12, -88); ctx.lineTo(-13 + legSwing * 0.45, -62); ctx.stroke();
+    hands = [[13 - legSwing * 0.45, -62], [-13 + legSwing * 0.45, -62]];
   }
-  /* jersey number 2027, drawn after the arms so it always reads.
-     Counter-flip horizontally (scale by dir again) so the digits are
+  hands.forEach(function (h) { circle(h[0], h[1], 5.6, "#ffd7ae"); });
+  /* jersey lettering, drawn after the arms so it always reads:
+     moving right "2027", moving left "Impossible" in small letters.
+     Counter-flip horizontally (scale by dir again) so the text is
      never mirror-reversed, whichever way the boy faces. */
   ctx.save();
-  ctx.translate(0, -77);
-  ctx.scale(dir * 0.74, 1);        /* condense so all four digits fit big */
-  text("2027", 0, 0, 19, "#d63a3a", "center", "800");
+  ctx.translate(0, -73);
+  ctx.shadowColor = "rgba(150,35,45,.7)"; ctx.shadowOffsetY = 1.5;
+  if (dir > 0) {
+    ctx.scale(dir * 0.78, 1);      /* condense so all four digits fit big */
+    text("2027", 0, 0, 19, "#ffffff", "center", "800");
+  } else {
+    /* measure first, then condense to fit inside the jersey (33px wide)
+       so "Impossible" never spills past the uniform */
+    ctx.font = "800 10px 'Hiragino Maru Gothic ProN','Hiragino Sans','Noto Sans JP',sans-serif";
+    var wordW = ctx.measureText("Impossible").width;
+    ctx.scale(dir * Math.min(1, 33 / wordW), 1);
+    text("Impossible", 0, 0, 10, "#ffffff", "center", "800");
+  }
   ctx.restore();
-  /* head */
-  circle(2, -112, 17, "#f7cfa5");
-  /* hair */
-  ctx.fillStyle = "#3a2c22";
-  ctx.beginPath(); ctx.arc(2, -116, 17, Math.PI * 0.95, Math.PI * 2.02); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(-8, -124, 8, 6, -0.5, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(10, -126, 8, 6, 0.4, 0, Math.PI * 2); ctx.fill();
-  /* headband */
-  ctx.fillStyle = "#d63a3a"; ctx.fillRect(-15, -122, 34, 8);
-  circle(2, -118, 3.4, "#ffffff");
-  ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(-15, -118);
-  ctx.quadraticCurveTo(-26, -112 + Math.sin(G.t * 8) * 3, -30, -102); ctx.stroke();
-  /* face: earnest */
-  circle(10, -108, 2.4, "#33302e");
-  ctx.strokeStyle = "#33302e"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(5, -114); ctx.lineTo(13, -112); ctx.stroke();
-  ctx.beginPath(); ctx.arc(11, -99, 3.6, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
-  ctx.fillStyle = "rgba(246,150,130,.7)";
-  ctx.beginPath(); ctx.ellipse(15, -103, 4.4, 3, 0, 0, Math.PI * 2); ctx.fill();
+  /* A案「ふわ髪まる顔」: big round head, fluffy brown hair with a
+     little cowlick, big shiny eyes, pink cheeks, small smile.
+     No headband. Face sits slightly toward the running direction. */
+  circle(-21, -107, 6, "#ffd7ae");                 /* ear */
+  circle(-21, -107, 2.8, "#f4b183");
+  circle(-1, -112, 22.5, "#ffe0bd");               /* round face */
+  ctx.strokeStyle = "rgba(160,100,60,.35)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(-1, -112, 22.5, 0, Math.PI * 2); ctx.stroke();
+  /* fluffy hair: overlapping puffs over the top of the head */
+  ctx.fillStyle = "#8a5a33";
+  [[-19, -121, 10], [-11, -130, 11.5], [0, -133, 12], [11, -130, 11.5],
+   [19, -121, 9.5], [-22, -112, 7.5]].forEach(function (p) {
+    circle(p[0], p[1], p[2], "#8a5a33");
+  });
+  /* scalloped fringe */
+  [[-15, -122, 7], [-6, -125, 7.5], [4, -125, 7.5], [13, -122, 7]].forEach(function (p) {
+    circle(p[0], p[1], p[2], "#96653a");
+  });
+  /* cowlick (跳ね毛) curling off the top */
+  ctx.strokeStyle = "#8a5a33"; ctx.lineWidth = 4.2; ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(1, -143);
+  ctx.quadraticCurveTo(4, -154, 13, -153);
+  ctx.quadraticCurveTo(19, -152, 17, -146);
+  ctx.stroke();
+  /* soft brows */
+  ctx.strokeStyle = "#96653a"; ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.arc(-7, -114.5, 4.4, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  ctx.beginPath(); ctx.arc(9, -114.5, 4.4, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  /* big black eyes with highlights */
+  [-7, 9].forEach(function (ex) {
+    ctx.fillStyle = "#33302e";
+    ctx.beginPath(); ctx.ellipse(ex, -108, 3.7, 5.2, 0, 0, Math.PI * 2); ctx.fill();
+    circle(ex - 1.3, -110.2, 1.5, "#ffffff");
+    circle(ex + 1.4, -105.6, 0.9, "#ffffff");
+  });
+  /* pink cheeks */
+  ctx.fillStyle = "rgba(246,140,165,.8)";
+  ctx.beginPath(); ctx.ellipse(-14.5, -100.5, 5.6, 3.8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(16.5, -100.5, 5.6, 3.8, 0, 0, Math.PI * 2); ctx.fill();
+  /* tiny nose + small open smile */
+  circle(1, -102.5, 1.1, "#e8a06a");
+  ctx.fillStyle = "#a64a3a";
+  ctx.beginPath(); ctx.arc(1, -99.5, 4.6, Math.PI * 0.08, Math.PI * 0.92); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#f28ba0";
+  ctx.beginPath(); ctx.ellipse(1, -96.6, 2.7, 1.7, 0, 0, Math.PI); ctx.fill();
   ctx.restore();
 }
 
@@ -1352,23 +1724,55 @@ function shadow(x, y, r, alpha) {
   ctx.beginPath(); ctx.ellipse(x, y, r, r * 0.28, 0, 0, Math.PI * 2); ctx.fill();
 }
 
-/* waiting / scored sheep in the background */
+/* waiting / scored sheep in the background.
+   After any shot, make or miss, they cheer for a couple of seconds:
+   bigger faster hops, tilting side to side, notes and a shout. */
 function drawBackgroundSheep() {
   var i, x, y;
+  var cheer = G.cheerT > 0;
+  var waiting = 0, scoredBg = G.made - (G.state === "scored" ? 1 : 0);
   /* waiting: left background */
   for (i = G.made + (G.state === "title" || G.state === "result" ? 0 : 1); i < TOTAL; i++) {
     var slot = i - G.made - 1;
+    waiting++;
     x = 44 + (slot % 5) * 34; y = FLOOR - 88 - Math.floor(slot / 5) * 40;
-    var bounce = Math.abs(Math.sin(G.t * 3.2 + i * 1.3)) * 6;
-    drawSheep(x, y - bounce, 0.42, 1, i, "happy", bounce < 1.5 ? 0.25 : 0, 0);
+    var bounce = Math.abs(Math.sin(G.t * (cheer ? 9.5 : 3.2) + i * 1.3)) * (cheer ? 19 : 6);
+    var tilt = cheer ? Math.sin(G.t * 11 + i * 1.7) * 0.22 : 0;
+    drawSheep(x, y - bounce, 0.42, 1, i, "happy", bounce < 1.5 ? 0.25 : 0, tilt,
+              G.pendingRainbow && i === G.idx);
   }
   /* scored: gathered near the goal side (the just-scored one hops in foreground) */
-  var scoredBg = G.made - (G.state === "scored" ? 1 : 0);
   for (i = 0; i < scoredBg; i++) {
     x = 356 - (i % 3) * 36; y = FLOOR - 84 - Math.floor(i / 3) * 42;
-    var b2 = Math.abs(Math.sin(G.t * 4.4 + i * 1.7)) * 9;
-    drawSheep(x, y - b2, 0.46, -1, i, "happy", b2 < 2 ? 0.3 : 0, 0);
+    var b2 = Math.abs(Math.sin(G.t * (cheer ? 10.5 : 4.4) + i * 1.7)) * (cheer ? 22 : 9);
+    var tilt2 = cheer ? Math.sin(G.t * 12 + i * 2.1) * 0.22 : 0;
+    drawSheep(x, y - b2, 0.46, -1, i, "happy", b2 < 2 ? 0.3 : 0, tilt2,
+              G.rainbowIdxs.indexOf(i) >= 0);
   }
+  if (!cheer || (!waiting && scoredBg <= 0)) return;
+  /* shout + musical notes over each group that is present */
+  var fade = Math.min(1, G.cheerT / 0.45);
+  ctx.save();
+  ctx.globalAlpha = fade;
+  var groups = [];
+  if (waiting) groups.push(104);
+  if (scoredBg > 0) groups.push(322);
+  groups.forEach(function (gx, gi) {
+    var bobY = Math.sin(G.t * 10 + gi * 2) * 3;
+    var label = G.cheerText || "わーい！";
+    ctx.font = "800 15px 'Hiragino Maru Gothic ProN','Hiragino Sans','Noto Sans JP',sans-serif";
+    var bw = ctx.measureText(label).width + 22;
+    rr(gx - bw / 2, FLOOR - 204 + bobY, bw, 27, 13);
+    ctx.fillStyle = "rgba(255,251,240,.95)"; ctx.fill();
+    ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 2; ctx.stroke();
+    text(label, gx, FLOOR - 190 + bobY, 15, "#b02a2a", "center", "800");
+    for (var n = 0; n < 3; n++) {
+      var nx = gx - 52 + n * 52 + Math.sin(G.t * 6 + n * 2.2 + gi) * 4;
+      var ny = FLOOR - 222 - ((G.t * 26 + n * 17) % 26);
+      text("♪", nx, ny, 16, n % 2 ? "#f2a03d" : "#3d9be9", "center", "800");
+    }
+  });
+  ctx.restore();
 }
 
 function drawHUD() {
@@ -1378,10 +1782,18 @@ function drawHUD() {
   ctx.strokeStyle = "rgba(176,42,42,.35)"; ctx.lineWidth = 2; ctx.stroke();
   text("SCORE", 52, 60, 12, "#b02a2a", "center", "800");
   text(String(G.score), 52, 79, 22, "#33302e");
-  var tStr = G.time.toFixed(2);
-  /* elapsed time only: counts up, no limit, no bonus */
-  text("TIME", 150, 60, 12, "#8a6a4a", "center", "800");
-  text(tStr, 150, 79, 22, "#33302e");
+  var remain = remainingTime();
+  var urgent = remain <= 10;
+  /* countdown from 120.0; leftover time never adds points */
+  text("のこり", 150, 60, 12, urgent ? "#d63a3a" : "#8a6a4a", "center", "800");
+  text(remain.toFixed(1), 150, 79, 22, urgent ? "#d63a3a" : "#33302e", "center", "800");
+  /* slim countdown bar under the HUD */
+  rr(10, 92, 400, 4, 2);
+  ctx.fillStyle = "rgba(255,251,240,.75)"; ctx.fill();
+  if (remain > 0) {
+    rr(10, 92, Math.max(4, 400 * remain / TIME_LIMIT), 4, 2);
+    ctx.fillStyle = urgent ? "#d63a3a" : "#f2a03d"; ctx.fill();
+  }
   /* sheep progress dots */
   text("ひつじ", 252, 60, 12, "#b02a2a", "center", "800");
   for (var i = 0; i < TOTAL; i++) {
@@ -1393,12 +1805,137 @@ function drawHUD() {
   text((TOTAL - G.made) + " / " + TOTAL, 392, 67, 15, "#33302e");
 }
 
+function rainbowGradient(x0, x1) {
+  var g = ctx.createLinearGradient(x0, 0, x1, 0);
+  RAINBOW_COLORS.forEach(function (c, i) { g.addColorStop(i / (RAINBOW_COLORS.length - 1), c); });
+  return g;
+}
+function drawRainbowBadges() {
+  /* left to right: 3, 2, DUNK */
+  var items = [["3", "3", 50], ["2", "2", 50], ["dunk", "DUNK", 64]];
+  var x = 12, y = 98;
+  items.forEach(function (it) {
+    var lit = G.rainbowFlags[it[0]];
+    rr(x, y, it[2], 25, 12);
+    if (lit) {
+      ctx.fillStyle = rainbowGradient(x, x + it[2]); ctx.fill();
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.save();
+      ctx.shadowColor = "rgba(90,30,60,.65)"; ctx.shadowBlur = 3;
+      text(it[1], x + it[2] / 2, y + 13, 13, "#ffffff", "center", "800");
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "rgba(255,251,240,.6)"; ctx.fill();
+      ctx.strokeStyle = "rgba(138,106,74,.45)"; ctx.lineWidth = 1.6; ctx.stroke();
+      text(it[1], x + it[2] / 2, y + 13, 13, "#a07a5a", "center", "800");
+    }
+    x += it[2] + 6;
+  });
+  /* rainbow-sheep status only while it applies (no standing hint pill) */
+  if (G.currentRainbow || G.pendingRainbow) {
+    rr(x + 2, y, 158, 25, 12);
+    ctx.fillStyle = "#fff3c4"; ctx.fill();
+    ctx.strokeStyle = "#f2c94c"; ctx.lineWidth = 2.2; ctx.stroke();
+    text(G.currentRainbow ? "虹ひつじ x2／虹でx3" : "つぎは虹ひつじ！",
+         x + 81, y + 13, 13, "#b02a2a", "center", "800");
+  }
+}
+function drawBanner() {
+  if (!G.banner) return;
+  var b = G.banner;
+  var alpha = Math.min(1, b.t / 0.16, Math.max(0, (b.dur - b.t) / 0.4));
+  var pop = 0.92 + 0.08 * Math.min(1, b.t / 0.22);
+  var w = 330, h = b.sub ? 60 : 46;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(W / 2, 136 + h / 2); ctx.scale(pop, pop); ctx.translate(-W / 2, -(136 + h / 2));
+  ctx.shadowColor = "rgba(122,63,34,.35)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  rr(W / 2 - w / 2, 136, w, h, 18);
+  ctx.fillStyle = "rgba(255,251,240,.97)"; ctx.fill();
+  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.save();
+  rr(W / 2 - w / 2, 136, w, h, 18); ctx.clip();
+  ctx.fillStyle = rainbowGradient(W / 2 - w / 2, W / 2 + w / 2);
+  ctx.fillRect(W / 2 - w / 2, 136, w, 9);
+  ctx.fillRect(W / 2 - w / 2, 136 + h - 9, w, 9);
+  ctx.restore();
+  rr(W / 2 - w / 2, 136, w, h, 18);
+  ctx.strokeStyle = "#f2c94c"; ctx.lineWidth = 2.5; ctx.stroke();
+  text(b.main, W / 2, 136 + (b.sub ? 27 : h / 2 + 2), 24,
+       rainbowGradient(W / 2 - 130, W / 2 + 130), "center", "800");
+  if (b.sub) text(b.sub, W / 2, 136 + 49, 14.5, "#8a4b2a", "center", "800");
+  ctx.restore();
+}
+function drawOtoshidama() {
+  G.otoshidama.forEach(function (o) {
+    ctx.save();
+    ctx.translate(o.x, o.y); ctx.rotate(o.r); ctx.scale(o.s, o.s);
+    if (o.big) {   /* golden glow so the huge one reads as the prize */
+      var glow = ctx.createRadialGradient(0, 0, 6, 0, 0, 34);
+      glow.addColorStop(0, "rgba(255,224,120,.85)");
+      glow.addColorStop(1, "rgba(255,224,120,0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(0, 0, 34, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.shadowColor = "rgba(122,63,34,.3)"; ctx.shadowBlur = 4; ctx.shadowOffsetY = 2;
+    rr(-11, -15, 22, 30, 4);
+    ctx.fillStyle = "#fff8e7"; ctx.fill();
+    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.fillStyle = "#d63a3a"; ctx.fillRect(-11, -15, 22, 6);
+    /* mizuhiki knot */
+    ctx.strokeStyle = "#c9403d"; ctx.lineWidth = 1.8; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(-7, -2); ctx.lineTo(7, -2); ctx.stroke();
+    circle(0, -2, 3.2, "#f2c94c");
+    text("福", 0, 8, 12, "#d63a3a", "center", "800");
+    ctx.restore();
+  });
+}
+function drawSparkles() {
+  G.sparkles.forEach(function (spk) {
+    var p = spk.t / spk.life;
+    var s = spk.s * Math.sin(Math.min(1, p) * Math.PI);
+    if (s <= 0.4) return;
+    ctx.save();
+    ctx.translate(spk.x, spk.y);
+    ctx.globalAlpha = 1 - p * 0.7;
+    ctx.fillStyle = spk.c;
+    ctx.beginPath();
+    ctx.moveTo(0, -s); ctx.quadraticCurveTo(s * 0.18, -s * 0.18, s, 0);
+    ctx.quadraticCurveTo(s * 0.18, s * 0.18, 0, s);
+    ctx.quadraticCurveTo(-s * 0.18, s * 0.18, -s, 0);
+    ctx.quadraticCurveTo(-s * 0.18, -s * 0.18, 0, -s);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  });
+}
+function drawRainbowTrail() {
+  if (shot.trail.length < 2) return;
+  var strong = shot.rainbow;
+  ctx.save();
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  RAINBOW_COLORS.forEach(function (c, ci) {
+    var off = (ci - 3) * (strong ? 4.4 : 2.8);
+    ctx.strokeStyle = c;
+    ctx.lineWidth = strong ? 5 : 3.4;
+    for (var i = 1; i < shot.trail.length; i++) {
+      var a = shot.trail[i - 1], b = shot.trail[i];
+      ctx.globalAlpha = Math.max(0, 1 - b.age / 0.62) * (strong ? 0.8 : 0.5);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off);
+      ctx.stroke();
+    }
+  });
+  ctx.restore();
+}
+
 function drawGauge() {
   var gx = 46, gw = W - 92, gy = FLOOR + 58;
   rr(gx - 14, gy - 34, gw + 28, 76, 16);
   ctx.fillStyle = "rgba(255,251,240,.95)"; ctx.fill();
   ctx.strokeStyle = "rgba(176,42,42,.4)"; ctx.lineWidth = 2; ctx.stroke();
   var label = gauge.zone === "dunk" ? "DUNK! 2てん" : gauge.zone === "3" ? "3ポイント! 3てん" : "2ポイント! 2てん";
+  if (G.currentRainbow) label += " x2（虹でx3）";
   text(label, W / 2, gy - 18, 16, gauge.zone === "3" ? "#1f5fa0" : "#b02a2a", "center", "800");
   /* track with near + centre zones */
   rr(gx, gy, gw, 20, 10); ctx.fillStyle = "#e8ddd0"; ctx.fill();
@@ -1407,6 +1944,23 @@ function drawGauge() {
   ctx.fillStyle = "#f6d68a"; ctx.fill();
   rr(gx + gw * (0.5 - gauge.centre), gy, gw * gauge.centre * 2, 20, 8);
   ctx.fillStyle = "#53b06a"; ctx.fill();
+  /* narrow exact-centre rainbow zone */
+  var rx = gx + gw * (0.5 - RAINBOW_HALF), rw = gw * RAINBOW_HALF * 2;
+  ctx.save();
+  ctx.shadowColor = "rgba(242,201,76,.95)";
+  ctx.shadowBlur = 9 + Math.sin(G.t * 9) * 4;
+  rr(rx, gy, rw, 20, 6); ctx.fillStyle = "#ffffff"; ctx.fill();
+  ctx.restore();
+  ctx.save();
+  rr(rx, gy, rw, 20, 6); ctx.clip();
+  RAINBOW_COLORS.forEach(function (c, i) {
+    ctx.fillStyle = c;
+    ctx.fillRect(rx + rw * i / RAINBOW_COLORS.length, gy,
+                 rw / RAINBOW_COLORS.length + 1, 20);
+  });
+  ctx.restore();
+  rr(rx, gy, rw, 20, 6);
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.2; ctx.stroke();
   /* marker */
   var mx = gx + gw * gauge.p;
   ctx.fillStyle = "#33302e";
@@ -1414,7 +1968,8 @@ function drawGauge() {
   ctx.moveTo(mx - 8, gy - 8); ctx.lineTo(mx + 8, gy - 8); ctx.lineTo(mx, gy + 2);
   ctx.closePath(); ctx.fill();
   ctx.fillRect(mx - 2.5, gy, 5, 20);
-  text("はなす！", W / 2, gy + 33, 13, "#8a6a4a");
+  text(G.currentRainbow ? "真ん中の虹で x3！　はなす！" : "真ん中の虹がレインボー！　はなす！",
+       W / 2, gy + 33, 13, "#b02a2a", "center", "800");
 }
 
 function drawHint() {
@@ -1572,7 +2127,8 @@ function drawStuckSheep() {
   });
   /* body: squashing and twisting, dizzy face */
   drawSheep(cx, cy, 0.8, -1, TOTAL - 1, "dizzy",
-            Math.sin(G.t * 11) * 0.3, wig * 0.16);
+            Math.sin(G.t * 11) * 0.3, wig * 0.16,
+            G.rainbowIdxs.indexOf(TOTAL - 1) >= 0);
   /* front net strands stretched over the sheep: it is wedged in */
   var stretch = 30 + Math.abs(Math.sin(G.t * 7)) * 12;
   ctx.strokeStyle = "rgba(255,255,255,.95)"; ctx.lineWidth = 2.2;
@@ -1619,6 +2175,11 @@ function drawTitle() {
   text("あけましておめでとうございます", W / 2, 128, 27, "#b02a2a", "center", "800");
   text("ことしもよろしくおねがいします", W / 2, 166, 24, "#8a4b2a", "center", "800");
   ctx.restore();
+  /* the rule, in one pill */
+  rr(W / 2 - 118, 192, 236, 34, 17);
+  ctx.fillStyle = "rgba(255,251,240,.92)"; ctx.fill();
+  ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 2; ctx.stroke();
+  text("120秒で10匹シュート！", W / 2, 210, 17, "#b02a2a", "center", "800");
   /* optional personal message from ?message=... (nothing drawn without it) */
   drawTitleMessage();
   ctx.globalAlpha = 0.82 + Math.sin(G.t * 3.6) * 0.18; {
@@ -1637,17 +2198,22 @@ function drawResult() {
   /* hawk with an eggplant crosses the sky, behind the panel */
   drawResultHawk();
   drawCourt();
-  /* the hoop strains under the wedged sheep */
-  hoop.rimDrop = 5 + Math.abs(Math.sin(G.t * 7)) * 4;
-  hoop.netStretch = 0.75 + Math.abs(Math.sin(G.t * 7)) * 0.45;
-  hoop.netAmp = 0.35;
+  if (G.timedOut) {
+    hoop.rimDrop = 0; hoop.netStretch = 0; hoop.netAmp = 0;
+  } else {
+    /* the hoop strains under the wedged sheep */
+    hoop.rimDrop = 5 + Math.abs(Math.sin(G.t * 7)) * 4;
+    hoop.netStretch = 0.75 + Math.abs(Math.sin(G.t * 7)) * 0.45;
+    hoop.netAmp = 0.35;
+  }
   drawHoop();
   drawKadomatsu(392, FLOOR);
-  /* celebration: boy + nine sheep on the ground;
-     the tenth is wedged in the hoop (drawn later, on top) */
+  /* clear: boy + nine sheep on the ground, the tenth wedged in the hoop.
+     Time up: only the sheep actually made gather on the ground. */
+  var flockTotal = G.timedOut ? Math.min(G.made, TOTAL - 1) : TOTAL - 1;
   var flock = [];
   var i, x, b;
-  for (i = 0; i < TOTAL - 1; i++) {
+  for (i = 0; i < flockTotal; i++) {
     var back = i >= 5;                       /* back row of four, front of five */
     x = back ? 148 + (i - 5) * 56 : 118 + i * 56;
     b = Math.abs(Math.sin(G.t * 4.6 + i * 1.1)) * (back ? 11 : 15);
@@ -1658,10 +2224,12 @@ function drawResult() {
       s: back ? 0.5 : 0.6
     });
   }
-  /* low bench the back row stands on */
-  rr(126, FLOOR - 48, 220, 11, 4);
-  ctx.fillStyle = "#b9793f"; ctx.fill();
-  ctx.strokeStyle = "rgba(122,63,34,.6)"; ctx.lineWidth = 2; ctx.stroke();
+  /* low bench the back row stands on (only when there is a back row) */
+  if (flockTotal > 5) {
+    rr(126, FLOOR - 48, 220, 11, 4);
+    ctx.fillStyle = "#b9793f"; ctx.fill();
+    ctx.strokeStyle = "rgba(122,63,34,.6)"; ctx.lineWidth = 2; ctx.stroke();
+  }
   /* ALL ground shadows first, each directly under its own sheep, so no
      shadow is ever painted across another sheep's body; the front row
      then occludes any part of a back-row shadow behind it */
@@ -1669,14 +2237,15 @@ function drawResult() {
   flock.forEach(function (f) {
     shadow(f.x, f.groundY, f.back ? 17 : 21, 0.16);
   });
-  boy.jumpY = Math.abs(Math.sin(G.t * 5)) * 24;
+  boy.jumpY = G.timedOut ? 0 : Math.abs(Math.sin(G.t * 5)) * 24;
   drawBoy(58, FLOOR, 1, "idle");
   boy.jumpY = 0;
   flock.filter(function (f) { return f.back; })
        .concat(flock.filter(function (f) { return !f.back; }))
        .forEach(function (f) {
          drawSheep(f.x, f.cy, f.s, -1, f.idx, "happy",
-                   f.bounce < 2.5 ? 0.35 : 0, 0);
+                   f.bounce < 2.5 ? 0.35 : 0, 0,
+                   G.rainbowIdxs.indexOf(f.idx) >= 0);
        });
   drawConfetti();
   /* panel, shifted left so the hoop and its stuck sheep stay visible */
@@ -1684,19 +2253,25 @@ function drawResult() {
   rr(34, 112, 276, 216, 22);
   ctx.fillStyle = "rgba(255,251,240,.96)"; ctx.fill();
   ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 3; ctx.stroke();
-  text("謹賀新年", pcx, 146, 30, "#b02a2a", "center", "800");
-  text("ことしもよろしくおねがいします", pcx, 178, 16, "#8a4b2a");
+  text(G.timedOut ? "タイムアップ！" : "謹賀新年", pcx, 146, 30, "#b02a2a", "center", "800");
+  text(G.timedOut ? "ゲームオーバー" : "ことしもよろしくおねがいします",
+       pcx, 178, G.timedOut ? 18 : 16, "#8a4b2a", "center", "800");
   text("SCORE", pcx, 210, 14, "#b02a2a", "center", "800");
   text(String(G.score), pcx, 243, 50, "#33302e", "center", "800");
-  text("タイム " + G.clearTime.toFixed(2) + "秒　3ポイント " + G.threes + "本",
+  text(G.timedOut
+         ? "ひつじ " + G.made + " / " + TOTAL + "匹　3ポイント " + G.threes + "本"
+         : "のこり " + remainingTime().toFixed(2) + "秒　3ポイント " + G.threes + "本",
        pcx, 282, 16, "#5b4632");
   if (G.newRecord) {
     if (Math.sin(G.t * 6) > -0.4) text("★ NEW RECORD ★", pcx, 310, 19, "#d63a3a", "center", "800");
   } else {
     text("HIGH SCORE  " + (high ? high.score : "---"), pcx, 310, 17, "#8a6a4a", "center", "800");
   }
-  /* tenth sheep, wedged in the goal and wriggling */
-  drawStuckSheep();
+  /* tenth sheep, wedged in the goal and wriggling (clear only) */
+  if (!G.timedOut) drawStuckSheep();
+  drawSparkles();
+  drawOtoshidama();
+  drawBanner();
   ctx.globalAlpha = 0.82 + Math.sin(G.t * 3.6) * 0.18; {
     rr(W / 2 - 104, FLOOR + 38, 208, 50, 25);
     ctx.fillStyle = "#d63a3a"; ctx.fill();
@@ -1736,7 +2311,7 @@ function drawGame() {
     shadow(sheep.x, FLOOR + 4, 30 - sheep.yOff * -0.12);
     drawSheep(sheep.x, FLOOR - 30 - runBounce + sheep.yOff, 0.92,
               sheep.dir, G.idx, sheep.face,
-              runBounce < 1.2 ? 0.22 : 0, wob);
+              runBounce < 1.2 ? 0.22 : 0, wob, G.currentRainbow);
     if (sheep.attempts <= 0 && G.state === "chase") {
       /* tired: sweat drops */
       ctx.fillStyle = "#7ec3ee";
@@ -1754,14 +2329,15 @@ function drawGame() {
     var db = Math.abs(Math.sin(G.t * 9));
     shadow(sheep.x, FLOOR + 4, 18 + db * 8, 0.2);
     drawSheep(sheep.x, FLOOR - 24 - db * 40, 0.8, boy.dir, G.idx, "happy",
-              db < 0.14 ? 0.45 : 0, 0);
+              db < 0.14 ? 0.45 : 0, 0, G.currentRainbow);
   } else if (G.state === "gauge") {
-    drawSheep(boy.x + boy.dir * 20, FLOOR - 122 + boy.crouch * 8, 0.8, boy.dir, G.idx, "happy", 0.1, 0);
+    drawSheep(boy.x + boy.dir * 20, FLOOR - 122 + boy.crouch * 8, 0.8, boy.dir, G.idx, "happy", 0.1, 0, G.currentRainbow);
   } else if (G.state === "shot") {
     shadow(shot.x, FLOOR + 4, Math.max(8, 30 - (FLOOR - shot.y) * 0.05), 0.18);
     var sq = shot.phase === "dunkSlam" ? -0.38      /* stretched by the slam */
            : shot.phase === "dunkJump" ? -0.16 : 0;
-    drawSheep(shot.x, shot.y, 0.82, boy.dir, G.idx, sheep.face, sq, sheep.rot);
+    drawRainbowTrail();
+    drawSheep(shot.x, shot.y, 0.82, boy.dir, G.idx, sheep.face, sq, sheep.rot, shot.rainbowSheep);
     /* impact ring + sparks at the rim */
     if (shot.impactT < 0.3) {
       var ip = shot.impactT / 0.3;
@@ -1782,31 +2358,59 @@ function drawGame() {
     }
   } else if (G.state === "scored") {
     var hopB = Math.abs(Math.sin(G.t * 8)) * 14;
-    drawSheep(RIM_X - 8, FLOOR - 26 - hopB, 0.8, -1, G.idx - 1, "happy", hopB < 2 ? 0.3 : 0, 0);
+    drawRainbowTrail();
+    drawSheep(RIM_X - 8, FLOOR - 26 - hopB, 0.8, -1, G.idx - 1, "happy", hopB < 2 ? 0.3 : 0, 0, shot.rainbowSheep);
   }
 
   /* boy (shadow shrinks as he rises) */
   shadow(boy.x, FLOOR + 4, 32 * Math.max(0.42, 1 - boy.jumpY / 400),
          0.25 * Math.max(0.4, 1 - boy.jumpY / 420));
   drawBoy(boy.x, FLOOR, boy.dir, mode);
-  if (G.state === "chase") drawArrow(boy.x, FLOOR - 162, boy.dir, "#e5484d", false);
-  if (G.state === "dribble") drawArrow(boy.x, FLOOR - 162, boy.dir, "#e5484d", false);
+  if (G.state === "chase") drawArrow(boy.x, FLOOR - 176, boy.dir, "#e5484d", false);
+  if (G.state === "dribble") drawArrow(boy.x, FLOOR - 176, boy.dir, "#e5484d", false);
 
   drawHUD();
+  drawRainbowBadges();
   if (G.state === "gauge") drawGauge(); else drawHint();
   if (G.popup) {
     ctx.globalAlpha = Math.max(0, 1 - G.popup.t / 1.1);
-    text(G.popup.text, G.popup.x, G.popup.y - G.popup.t * 34, G.popup.size || 26, "#d63a3a", "center", "800");
+    if (G.popup.rainbow) {
+      ctx.save();
+      ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = 7;
+      text(G.popup.text, G.popup.x, G.popup.y - G.popup.t * 34, G.popup.size || 26,
+           rainbowGradient(G.popup.x - 56, G.popup.x + 56), "center", "800");
+      ctx.restore();
+    } else {
+      text(G.popup.text, G.popup.x, G.popup.y - G.popup.t * 34, G.popup.size || 26, "#d63a3a", "center", "800");
+    }
     ctx.globalAlpha = 1;
   }
+  drawBanner();
   drawConfetti();
+  drawSparkles();
+  drawOtoshidama();
 }
 
 function draw() {
   ctx.clearRect(0, 0, W, H);
+  /* screen shake (rainbow make): jitter the whole scene, scaled up a
+     touch so the edges never show through */
+  var shaking = G.shakeT > 0;
+  if (shaking) {
+    var p = G.shakeT / G.shakeDur;
+    var amp = G.shakeAmp * p * p;
+    var dx = Math.sin(G.t * 92) * amp;
+    var dy = Math.cos(G.t * 117) * amp * 0.7;
+    var zoom = 1 + amp * 2.4 / W;
+    ctx.save();
+    ctx.translate(W / 2 + dx, H / 2 + dy);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-W / 2, -H / 2);
+  }
   if (G.state === "title") drawTitle();
   else if (G.state === "result") drawResult();
   else drawGame();
+  if (shaking) ctx.restore();
 }
 
 /* ---------- main loop with HiDPI scaling ---------- */
@@ -1835,7 +2439,11 @@ window.__hitsuji = { G: G, boy: boy, sheep: sheep, gauge: gauge, shot: shot, pre
                      titleMessage: TITLE_MESSAGE, getTitleLayout: getTitleLayout,
                      encodeMessage: encodeMessage, decodeMessage: decodeMessage,
                      buildMessageUrl: buildMessageUrl,
-                     bgm: bgm, isMuted: function () { return muted; } };
+                     TIME_LIMIT: TIME_LIMIT, remainingTime: remainingTime, finishGame: finishGame,
+                     burstOtoshidama: burstOtoshidama, burstBigOtoshidama: burstBigOtoshidama,
+                     shotOutcome: shotOutcome, showBanner: showBanner,
+                     bgm: bgm, setBgmMode: setBgmMode, bgmBpm: bgmBpm,
+                     isMuted: function () { return muted; } };
 </script>
 </body>
 </html>
