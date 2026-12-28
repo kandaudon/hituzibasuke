@@ -173,6 +173,70 @@ var LS_KEY = "hitsuji-basket-highscore";
 var canvas = document.getElementById("game");
 var ctx = canvas.getContext("2d");
 
+/* ---------- performance: adaptive quality for low-end phones ----------
+   Three tiers. Dropping a tier only thins decoration (particle caps,
+   shadowBlur, background-sheep detail, canvas resolution); judgement,
+   gauge speed and the 120s timer are never scaled -- the main loop
+   substeps update() so game time tracks real time even at low fps. */
+var PERF = {
+  level: 0,                 // 0 high | 1 medium | 2 low
+  dprCap: [2, 1.5, 1.25],
+  effectScale: [1, 0.65, 0.4],
+  confettiCap: [130, 84, 46],
+  otoshidamaCap: [80, 52, 30],
+  sparkleCap: [120, 72, 38],
+  trailCap: [36, 24, 14],
+  slowTime: 0, workEma: 8, lastChangeAt: 0
+};
+/* start low on clearly constrained devices instead of discovering it
+   through dropped frames (deviceMemory is Android Chrome only) */
+try {
+  if (navigator.deviceMemory && navigator.deviceMemory <= 2) PERF.level = 2;
+  else if (navigator.deviceMemory && navigator.deviceMemory <= 4) PERF.level = 1;
+} catch (e) {}
+function perfScale() { return PERF.effectScale[PERF.level]; }
+function effectCount(n) { return Math.max(1, Math.round(n * perfScale())); }
+function trimParticles() {
+  var cap = PERF.confettiCap[PERF.level];
+  if (G.confetti.length > cap) G.confetti.splice(0, G.confetti.length - cap);
+  cap = PERF.sparkleCap[PERF.level];
+  if (G.sparkles.length > cap) G.sparkles.splice(0, G.sparkles.length - cap);
+  cap = PERF.otoshidamaCap[PERF.level];
+  while (G.otoshidama.length > cap) {
+    var drop = -1;
+    for (var i = 0; i < G.otoshidama.length; i++) {
+      if (!G.otoshidama[i].big) { drop = i; break; }  /* never drop the huge one */
+    }
+    if (drop < 0) break;
+    G.otoshidama.splice(drop, 1);
+  }
+  cap = PERF.trailCap[PERF.level];
+  if (shot.trail.length > cap) shot.trail.splice(0, shot.trail.length - cap);
+}
+function setQuality(level) {
+  level = Math.max(0, Math.min(2, level));
+  if (level === PERF.level) return;
+  PERF.level = level;
+  PERF.slowTime = 0;
+  PERF.lastChangeAt = performance.now();
+  trimParticles();
+  fitCanvas();              /* lower backing resolution; invalidates static layers */
+}
+/* called each frame with the real frame interval and the CPU time spent
+   in update+draw. Sustained slowness steps the tier down (never up
+   mid-game, so quality cannot oscillate); a lone hitch is ignored. */
+function perfObserve(intervalMs, workMs, nowMs) {
+  if (intervalMs > 250) return;             /* tab switch / long pause */
+  PERF.workEma += (Math.min(workMs, 50) - PERF.workEma) * 0.08;
+  var slow = intervalMs > 24 || (intervalMs > 18 && PERF.workEma > 13.5);
+  if (slow) PERF.slowTime += Math.min(intervalMs, 100) / 1000;
+  else PERF.slowTime = Math.max(0, PERF.slowTime - intervalMs / 1000);
+  if (PERF.slowTime > 0.8 && PERF.level < 2 &&
+      nowMs - PERF.lastChangeAt > 1200) {
+    setQuality(PERF.level + 1);
+  }
+}
+
 /* ---------- optional title message from the URL ----------
    ?m=... (primary): the message as base64url-encoded UTF-8, so pasting
    the link into LINE etc. does not show the message text itself. This is
@@ -371,7 +435,9 @@ function drawTitleMessage() {
   var cx = lay.w > 300 ? 192 : W / 2;
   var x = cx - lay.w / 2, y = 284;
   ctx.save();
-  ctx.shadowColor = "rgba(122,63,34,.28)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
+  if (PERF.level === 0) {
+    ctx.shadowColor = "rgba(122,63,34,.28)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
+  }
   rr(x, y, lay.w, lay.h, 16);
   ctx.fillStyle = "rgba(255,251,240,.95)"; ctx.fill();
   ctx.restore();
@@ -676,12 +742,23 @@ var RAINBOW_COLORS = ["#e5484d", "#f28c28", "#f2c94c", "#53b06a",
                       "#3d9be9", "#5b6ee1", "#9b6dd6"];
 var RAINBOW_PASTEL = ["#ffb3b8", "#ffd0a3", "#fff0a8", "#b8e6c3",
                       "#a8d8f8", "#b9c2f5", "#ddc2f5", "#ffc7dd", "#ffe9a8"];
-var RAINBOW_HALF = 0.055;   /* narrow exact-centre zone of the gauge.
-  Geometry check (all zones): gauge gx=46, gw=328, so the drawn band
-  spans 46+328*(0.5-0.055)=191.96px to 228.04px, centre 210px = W/2,
-  and the needle mx=46+328*p hits 210px exactly at the judged centre
-  p=0.5 -- drawn centre, needle and judgement centre coincide.
-  Half-window in time: dunk 65ms, 2P 44ms, 3P 31ms. */
+var RAINBOW_HALF = 0.055;        /* exact-centre rainbow zone, half-width */
+var RAINBOW_HALF_NARROW = 0.045; /* after the first rainbow sheep is made:
+  the band narrows to the earlier version's width, so earning a second
+  rainbow sheep is harder. Making a second (or later) one narrows it no
+  further, and a miss never narrows it.
+  Geometry check (all zones): gauge gx=46, gw=328, so the wide band spans
+  46+328*(0.5-0.055)=191.96px to 228.04px and the narrow band 195.24px
+  to 224.76px, both centred on 210px = W/2, and the needle mx=46+328*p
+  hits 210px exactly at the judged centre p=0.5 -- drawn centre, needle
+  and judgement centre coincide at either width (drawGauge and
+  releaseShot both read the gauge.rainbowHalf snapshot taken when the
+  gauge started, so a band can never change width mid-shot).
+  Half-window in time, wide: dunk 65ms, 2P 44ms, 3P 31ms;
+  narrow: dunk 53ms, 2P 36ms, 3P 26ms. */
+function currentRainbowHalf() {
+  return G.rainbowSheepMade >= 1 ? RAINBOW_HALF_NARROW : RAINBOW_HALF;
+}
 var GAUGE_LATENCY = 0.018;  /* seconds back-dated at release: about one
   60Hz frame of display lag (the lift's own time is already in the
   event timestamp, so touch lag must not be subtracted again).
@@ -706,6 +783,7 @@ var G = {
      with the rainbow sheep clears the three flags. */
   rainbowFlags: { dunk: false, "2": false, "3": false },
   pendingRainbow: false, currentRainbow: false, rainbowIdxs: [],
+  rainbowSheepMade: 0,   /* rainbow sheep made this game; >=1 narrows the band */
   banner: null, otoshidama: [], sparkles: [],
   shakeT: 0, shakeDur: 0.6, shakeAmp: 0,   /* screen shake on a rainbow make */
   cheerT: 0, cheerText: ""                 /* background sheep cheer, make or miss */
@@ -723,8 +801,10 @@ var shot = { t: 0, dur: 0.7, sx: 0, sy: 0, ex: 0, ey: 0, make: false, dunk: fals
 var hoop = { shake: 0, rimDrop: 0, netAmp: 0, netStretch: 0 };
 var boyPose = { lean: 0, stretch: 1 };
 var gauge = { p: 0, dir: 1, speed: 1.2, centre: 0.1, zone: "2",
-              judgedP: 0.5, freeze: 0 };   /* judgedP/freeze: brief frozen
-              gauge after release, marker where the shot was judged */
+              judgedP: 0.5, freeze: 0, rainbowHalf: RAINBOW_HALF };
+              /* judgedP/freeze: brief frozen gauge after release, marker
+                 where the shot was judged. rainbowHalf: band half-width
+                 snapshotted at startGauge, shared by drawing + judging */
 var press = { down: false, at: 0, consumed: false };
 
 function sheepSpeed() {
@@ -743,6 +823,7 @@ function showBanner(main, sub, dur) {
   G.banner = { main: main, sub: sub || "", t: 0, dur: dur || 2.2 };
 }
 function burstOtoshidama(n) {
+  n = effectCount(n);
   for (var i = 0; i < n; i++) {
     G.otoshidama.push({
       x: 16 + Math.random() * (W - 32), y: -30 - Math.random() * 210,
@@ -751,13 +832,7 @@ function burstOtoshidama(n) {
       s: 0.72 + Math.random() * 0.42, sway: Math.random() * Math.PI * 2
     });
   }
-  while (G.otoshidama.length > 110) {
-    var drop = 0;
-    for (var i = 0; i < G.otoshidama.length; i++) {
-      if (!G.otoshidama[i].big) { drop = i; break; }  /* never drop the huge one */
-    }
-    G.otoshidama.splice(drop, 1);
-  }
+  trimParticles();
 }
 function burstBigOtoshidama() {
   /* one huge otoshidama, dropped centre-screen (rainbow sheep 3P) */
@@ -791,6 +866,7 @@ function shotOutcome(make) {
   if (make && shot.rainbow) startShake(shot.rainbowSheep ? 11 : 8, 0.6);
 }
 function burstSparkles(x, y, n, spread) {
+  n = effectCount(n);
   for (var i = 0; i < n; i++) {
     var a = Math.random() * Math.PI * 2, v = 18 + Math.random() * (spread || 60);
     G.sparkles.push({
@@ -801,7 +877,7 @@ function burstSparkles(x, y, n, spread) {
       c: ["#ffffff", "#f2c94c"].concat(RAINBOW_COLORS)[Math.floor(Math.random() * 9)]
     });
   }
-  if (G.sparkles.length > 180) G.sparkles.splice(0, G.sparkles.length - 180);
+  trimParticles();
 }
 function spawnSheep() {
   G.currentRainbow = G.pendingRainbow;
@@ -834,6 +910,8 @@ function startGame() {
   G.hintT = 3.2; G.popup = null; G.banner = null;
   G.rainbowFlags = { dunk: false, "2": false, "3": false };
   G.pendingRainbow = false; G.currentRainbow = false; G.rainbowIdxs = [];
+  G.rainbowSheepMade = 0;          /* band back to the wide 0.055 */
+  gauge.rainbowHalf = RAINBOW_HALF;
   G.otoshidama = []; G.sparkles = [];
   G.shakeT = 0; G.cheerT = 0; G.cheerText = "";
   shot.rainbow = false; shot.rainbowSheep = false; shot.mult = 1; shot.trail = [];
@@ -862,6 +940,7 @@ function finishGame(timedOut) {
   }
 }
 function burstConfetti(n) {
+  n = effectCount(n);
   for (var i = 0; i < n; i++) {
     G.confetti.push({
       x: Math.random() * W, y: -20 - Math.random() * 220,
@@ -871,6 +950,7 @@ function burstConfetti(n) {
       s: 4 + Math.random() * 5
     });
   }
+  trimParticles();
 }
 
 /* ---------- input: pointer + Space, identical ---------- */
@@ -930,6 +1010,7 @@ function startGauge() {
   sheep.dir = 1;
   gauge.zone = zoneOf(boy.x);
   gauge.p = 0; gauge.dir = 1; gauge.freeze = 0;
+  gauge.rainbowHalf = currentRainbowHalf();
   /* guaranteed-make centre zone is twice as wide as before
      (dunk ±0.17->±0.34, 2pt ±0.105->±0.21, 3pt ±0.055->±0.11);
      gauge speeds and the dunk > 2pt > 3pt ease order are unchanged */
@@ -960,7 +1041,7 @@ function releaseShot(atMs) {
   gauge.freeze = 0.55;          /* keep the gauge up briefly, marker frozen
                                    at the judged spot, so it can be checked */
   var d = Math.abs(judgedP - 0.5);
-  var rainbow = d <= RAINBOW_HALF;                          // exact centre: rainbow shot
+  var rainbow = d <= gauge.rainbowHalf;                     // exact centre: rainbow shot
   var make;
   if (rainbow) make = true;
   else if (d <= gauge.centre) make = true;                  // centre: guaranteed
@@ -1010,6 +1091,10 @@ function releaseShot(atMs) {
 }
 function onMake() {
   G.made++;
+  /* first rainbow sheep made -> band narrows to 0.045 for earning the
+     next one; later rainbow-sheep makes keep that same width. A miss
+     (onMissLand) never touches this counter. */
+  if (shot.rainbowSheep) G.rainbowSheepMade++;
   if (shot.pts === 3) G.threes++;
   var awarded = shot.pts * shot.mult;
   G.score += awarded;
@@ -1100,13 +1185,13 @@ function update(dt) {
   /* rainbow trail + sparkles while the sheep flies */
   if (G.state === "shot" && (shot.rainbow || shot.rainbowSheep)) {
     shot.trail.push({ x: shot.x, y: shot.y, age: 0 });
-    if (shot.trail.length > 44) shot.trail.shift();
-    if (Math.random() < dt * (shot.rainbow ? 58 : 30)) {
+    if (shot.trail.length > PERF.trailCap[PERF.level]) shot.trail.shift();
+    if (Math.random() < dt * (shot.rainbow ? 58 : 30) * perfScale()) {
       burstSparkles(shot.x, shot.y, 1, 34);
     }
   }
   /* a rainbow sheep sparkles wherever it is */
-  if (G.currentRainbow && Math.random() < dt * 20) {
+  if (G.currentRainbow && Math.random() < dt * 20 * perfScale()) {
     if (G.state === "chase" || G.state === "rebound") {
       burstSparkles(sheep.x, FLOOR - 34 + sheep.yOff, 1, 30);
     } else if (G.state === "dribble") {
@@ -1382,6 +1467,28 @@ function text(str, x, y, size, color, align, weight) {
   ctx.fillText(str, x, y);
 }
 
+/* Static scenery (sky, Fuji, curtain, court) is pre-rendered once per
+   variant into an offscreen canvas and blitted each frame; only the
+   moving actors are redrawn. The cache is dropped whenever the canvas
+   backing size changes (resize / quality tier). */
+var staticLayers = {};
+function drawStaticBase(festive, labels) {
+  var key = (festive ? "f" : "-") + (labels ? "l" : "-");
+  var layer = staticLayers[key];
+  if (!layer) {
+    layer = document.createElement("canvas");
+    layer.width = canvas.width; layer.height = canvas.height;
+    var lctx = layer.getContext("2d");
+    var dpr = canvas.width / W;
+    lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var mainCtx = ctx; ctx = lctx;   /* drawing helpers use the global ctx */
+    drawBackground(festive);
+    drawCourt(labels);
+    ctx = mainCtx;
+    staticLayers[key] = layer;
+  }
+  ctx.drawImage(layer, 0, 0, W, H);
+}
 function drawBackground(festive) {
   /* dawn sky */
   var sky = ctx.createLinearGradient(0, 0, 0, FLOOR);
@@ -1554,8 +1661,9 @@ function drawSheep(x, y, s, dir, idx, face, squash, rot, rainbow) {
   ctx.translate(x, y); ctx.rotate(rot || 0);
   ctx.scale(dir * s * (1 + (squash || 0) * 0.35), s * (1 - (squash || 0) * 0.3));
   if (rainbow) {
-    /* soft rainbow halo */
-    for (var hi = RAINBOW_COLORS.length - 1; hi >= 0; hi--) {
+    /* soft rainbow halo (fewer rings on the low tier) */
+    var haloStep = PERF.level >= 2 ? 2 : 1;
+    for (var hi = RAINBOW_COLORS.length - 1; hi >= 0; hi -= haloStep) {
       ctx.globalAlpha = 0.13;
       circle(0, -2, 34 + hi * 3.4, RAINBOW_COLORS[hi]);
     }
@@ -1574,8 +1682,12 @@ function drawSheep(x, y, s, dir, idx, face, squash, rot, rainbow) {
     ctx.fillStyle = rainbow ? RAINBOW_PASTEL[pi % RAINBOW_PASTEL.length] : wool;
     ctx.beginPath(); ctx.arc(p[0], p[1], p[2], 0, Math.PI * 2); ctx.fill();
   });
-  ctx.strokeStyle = rainbow ? "rgba(255,255,255,.85)" : "rgba(190,170,160,.55)"; ctx.lineWidth = 1.6;
-  puffs.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], p[2], Math.PI * 0.9, Math.PI * 1.7); ctx.stroke(); });
+  /* puff outlines are skipped for small background sheep below the high
+     tier: at that size they are barely visible but cost 9 strokes each */
+  if (PERF.level === 0 || s >= 0.55) {
+    ctx.strokeStyle = rainbow ? "rgba(255,255,255,.85)" : "rgba(190,170,160,.55)"; ctx.lineWidth = 1.6;
+    puffs.forEach(function (p) { ctx.beginPath(); ctx.arc(p[0], p[1], p[2], Math.PI * 0.9, Math.PI * 1.7); ctx.stroke(); });
+  }
   /* ears */
   ctx.fillStyle = "#f2c9c4";
   ctx.beginPath(); ctx.ellipse(-24, -16, 9, 5.5, -0.6, 0, Math.PI * 2); ctx.fill();
@@ -1860,9 +1972,15 @@ function drawHUD() {
   text((TOTAL - G.made) + " / " + TOTAL, 392, 67, 15, "#33302e");
 }
 
+var rainbowGradientCache = {};
 function rainbowGradient(x0, x1) {
-  var g = ctx.createLinearGradient(x0, 0, x1, 0);
-  RAINBOW_COLORS.forEach(function (c, i) { g.addColorStop(i / (RAINBOW_COLORS.length - 1), c); });
+  var key = Math.round(x0) + ":" + Math.round(x1);
+  var g = rainbowGradientCache[key];
+  if (!g) {
+    g = ctx.createLinearGradient(x0, 0, x1, 0);
+    RAINBOW_COLORS.forEach(function (c, i) { g.addColorStop(i / (RAINBOW_COLORS.length - 1), c); });
+    rainbowGradientCache[key] = g;
+  }
   return g;
 }
 function drawRainbowBadges() {
@@ -1875,10 +1993,14 @@ function drawRainbowBadges() {
     if (lit) {
       ctx.fillStyle = rainbowGradient(x, x + it[2]); ctx.fill();
       ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2; ctx.stroke();
-      ctx.save();
-      ctx.shadowColor = "rgba(90,30,60,.65)"; ctx.shadowBlur = 3;
-      text(it[1], x + it[2] / 2, y + 13, 13, "#ffffff", "center", "800");
-      ctx.restore();
+      if (PERF.level === 0) {
+        ctx.save();
+        ctx.shadowColor = "rgba(90,30,60,.65)"; ctx.shadowBlur = 3;
+        text(it[1], x + it[2] / 2, y + 13, 13, "#ffffff", "center", "800");
+        ctx.restore();
+      } else {
+        text(it[1], x + it[2] / 2, y + 13, 13, "#ffffff", "center", "800");
+      }
     } else {
       ctx.fillStyle = "rgba(255,251,240,.6)"; ctx.fill();
       ctx.strokeStyle = "rgba(138,106,74,.45)"; ctx.lineWidth = 1.6; ctx.stroke();
@@ -1904,7 +2026,9 @@ function drawBanner() {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.translate(W / 2, 136 + h / 2); ctx.scale(pop, pop); ctx.translate(-W / 2, -(136 + h / 2));
-  ctx.shadowColor = "rgba(122,63,34,.35)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  if (PERF.level === 0) {
+    ctx.shadowColor = "rgba(122,63,34,.35)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  }
   rr(W / 2 - w / 2, 136, w, h, 18);
   ctx.fillStyle = "rgba(255,251,240,.97)"; ctx.fill();
   ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
@@ -1939,10 +2063,10 @@ function drawOtoshidama() {
       ctx.fillStyle = glow;
       ctx.beginPath(); ctx.arc(0, 0, 34, 0, Math.PI * 2); ctx.fill();
     }
-    ctx.shadowColor = "rgba(122,63,34,.3)"; ctx.shadowBlur = 4; ctx.shadowOffsetY = 2;
+    /* no shadowBlur here: with dozens of envelopes falling it was the
+       single most expensive effect on low-end GPUs */
     rr(-11, -15, 22, 30, 4);
     ctx.fillStyle = "#fff8e7"; ctx.fill();
-    ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
     ctx.strokeStyle = "#d63a3a"; ctx.lineWidth = 1.8; ctx.stroke();
     ctx.fillStyle = "#d63a3a"; ctx.fillRect(-11, -15, 22, 6);
     /* mizuhiki knot */
@@ -1976,16 +2100,23 @@ function drawRainbowTrail() {
   var strong = shot.rainbow;
   ctx.save();
   ctx.lineCap = "round"; ctx.lineJoin = "round";
+  /* segments are batched by colour and fade bucket: at most 7x4 strokes
+     instead of 7 per trail point (the old loop could issue ~300) */
   RAINBOW_COLORS.forEach(function (c, ci) {
     var off = (ci - 3) * (strong ? 4.4 : 2.8);
     ctx.strokeStyle = c;
     ctx.lineWidth = strong ? 5 : 3.4;
-    for (var i = 1; i < shot.trail.length; i++) {
-      var a = shot.trail[i - 1], b = shot.trail[i];
-      ctx.globalAlpha = Math.max(0, 1 - b.age / 0.62) * (strong ? 0.8 : 0.5);
+    for (var bucket = 0; bucket < 4; bucket++) {
+      ctx.globalAlpha = (1 - bucket / 4) * (strong ? 0.8 : 0.5);
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off);
-      ctx.stroke();
+      var any = false;
+      for (var i = 1; i < shot.trail.length; i++) {
+        var a = shot.trail[i - 1], b = shot.trail[i];
+        if (Math.min(3, Math.floor(b.age / 0.62 * 4)) !== bucket) continue;
+        ctx.moveTo(a.x, a.y + off); ctx.lineTo(b.x, b.y + off);
+        any = true;
+      }
+      if (any) ctx.stroke();
     }
   });
   ctx.restore();
@@ -2010,7 +2141,7 @@ function drawGauge() {
      judged: no glow bleeding past the edges (the old shadowBlur halo
      made the zone look ~18px wider than the判定, so a marker sitting
      in the glow looked "clearly in" while its centre was outside). */
-  var rx = gx + gw * (0.5 - RAINBOW_HALF), rw = gw * RAINBOW_HALF * 2;
+  var rx = gx + gw * (0.5 - gauge.rainbowHalf), rw = gw * gauge.rainbowHalf * 2;
   ctx.save();
   rr(rx, gy, rw, 20, 6); ctx.clip();
   RAINBOW_COLORS.forEach(function (c, i) {
@@ -2033,9 +2164,14 @@ function drawGauge() {
   ctx.moveTo(mx - 5, gy - 8); ctx.lineTo(mx + 5, gy - 8); ctx.lineTo(mx, gy + 2);
   ctx.closePath(); ctx.fill();
   ctx.fillRect(mx - 1.5, gy, 3, 20);
-  text(frozen ? (shot.rainbow ? "レインボー！" : "ここで はなした！")
-              : (G.currentRainbow ? "真ん中の虹で x3！　はなす！" : "真ん中の虹がレインボー！　はなす！"),
-       W / 2, gy + 33, 13, "#b02a2a", "center", "800");
+  /* after release only the rainbow celebration is shown; the frozen
+     needle itself marks where the shot was judged */
+  if (!frozen) {
+    text(G.currentRainbow ? "真ん中の虹で x3！　はなす！" : "真ん中の虹がレインボー！　はなす！",
+         W / 2, gy + 33, 13, "#b02a2a", "center", "800");
+  } else if (shot.rainbow) {
+    text("レインボー！", W / 2, gy + 33, 13, "#b02a2a", "center", "800");
+  }
 }
 
 function drawHint() {
@@ -2218,8 +2354,7 @@ function drawStuckSheep() {
 
 /* ---------- scenes ---------- */
 function drawTitle() {
-  drawBackground(true);
-  drawCourt(false);
+  drawStaticBase(true, false);
   drawHoop();
   drawKadomatsu(392, FLOOR);
   /* boy dribbling a sheep, friends bouncing around */
@@ -2237,7 +2372,13 @@ function drawTitle() {
   drawConfetti();
   /* greeting card text — exactly these lines */
   ctx.save();
-  ctx.shadowColor = "rgba(255,255,255,.85)"; ctx.shadowBlur = 10;
+  if (PERF.level === 0) {
+    ctx.shadowColor = "rgba(255,255,255,.85)"; ctx.shadowBlur = 10;
+  } else {
+    /* cheap white offset copy instead of a blur halo */
+    text("あけましておめでとうございます", W / 2, 130, 27, "rgba(255,255,255,.85)", "center", "800");
+    text("ことしもよろしくおねがいします", W / 2, 168, 24, "rgba(255,255,255,.85)", "center", "800");
+  }
   text("あけましておめでとうございます", W / 2, 128, 27, "#b02a2a", "center", "800");
   text("ことしもよろしくおねがいします", W / 2, 166, 24, "#8a4b2a", "center", "800");
   ctx.restore();
@@ -2260,10 +2401,9 @@ function drawTitle() {
 }
 
 function drawResult() {
-  drawBackground(true);
+  drawStaticBase(true, true);
   /* hawk with an eggplant crosses the sky, behind the panel */
   drawResultHawk();
-  drawCourt();
   if (G.timedOut) {
     hoop.rimDrop = 0; hoop.netStretch = 0; hoop.netAmp = 0;
   } else {
@@ -2348,8 +2488,7 @@ function drawResult() {
 }
 
 function drawGame() {
-  drawBackground(false);
-  drawCourt();
+  drawStaticBase(false, true);
   drawBackgroundSheep();
   drawHoop();
 
@@ -2442,7 +2581,9 @@ function drawGame() {
     ctx.globalAlpha = Math.max(0, 1 - G.popup.t / 1.1);
     if (G.popup.rainbow) {
       ctx.save();
-      ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = 7;
+      if (PERF.level === 0) {
+        ctx.shadowColor = "rgba(255,255,255,.95)"; ctx.shadowBlur = 7;
+      }
       text(G.popup.text, G.popup.x, G.popup.y - G.popup.t * 34, G.popup.size || 26,
            rainbowGradient(G.popup.x - 56, G.popup.x + 56), "center", "800");
       ctx.restore();
@@ -2481,9 +2622,13 @@ function draw() {
 
 /* ---------- main loop with HiDPI scaling ---------- */
 function fitCanvas() {
-  var dpr = Math.min(2.5, window.devicePixelRatio || 1);
-  canvas.width = W * dpr; canvas.height = H * dpr;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  var dpr = Math.min(PERF.dprCap[PERF.level], window.devicePixelRatio || 1);
+  var w = Math.round(W * dpr), h = Math.round(H * dpr);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    staticLayers = {};       /* pre-rendered scenery is size-specific */
+  }
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.width / W, 0, 0);
 }
 fitCanvas();
 window.addEventListener("resize", fitCanvas);
@@ -2491,11 +2636,20 @@ window.addEventListener("resize", fitCanvas);
 var last = performance.now();
 var lastFrameAt = last;   /* timestamp gauge.p belongs to (releaseShot) */
 function frame(now) {
-  var dt = Math.min(0.05, (now - last) / 1000);
+  var intervalMs = now - last;
   last = now;
   lastFrameAt = now;
-  update(dt);
+  var workStart = performance.now();
+  /* Substep update in <=1/60s slices so the timer, gauge and chase keep
+     real-time speed even when rendering drops to 15-20fps on a slow
+     phone (the old single 0.05s clamp slowed game time below 20fps).
+     The 0.25s cap only bites after a tab switch / long stall. */
+  var dt = Math.min(0.25, Math.max(0, intervalMs / 1000));
+  var steps = Math.max(1, Math.ceil(dt / (1 / 60)));
+  var stepDt = dt / steps;
+  for (var i = 0; i < steps; i++) update(stepDt);
   draw();
+  perfObserve(intervalMs, performance.now() - workStart, now);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
@@ -2512,7 +2666,10 @@ window.__hitsuji = { G: G, boy: boy, sheep: sheep, gauge: gauge, shot: shot, pre
                      burstSuperBigOtoshidama: burstSuperBigOtoshidama, onMake: onMake,
                      shotOutcome: shotOutcome, showBanner: showBanner,
                      bgm: bgm, setBgmMode: setBgmMode, bgmBpm: bgmBpm,
-                     RAINBOW_HALF: RAINBOW_HALF, GAUGE_LATENCY: GAUGE_LATENCY,
+                     RAINBOW_HALF: RAINBOW_HALF, RAINBOW_HALF_NARROW: RAINBOW_HALF_NARROW,
+                     currentRainbowHalf: currentRainbowHalf,
+                     PERF: PERF, setQuality: setQuality,
+                     GAUGE_LATENCY: GAUGE_LATENCY,
                      lastFrameAt: function () { return lastFrameAt; },
                      isMuted: function () { return muted; } };
 </script>
