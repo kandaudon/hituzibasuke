@@ -676,7 +676,15 @@ var RAINBOW_COLORS = ["#e5484d", "#f28c28", "#f2c94c", "#53b06a",
                       "#3d9be9", "#5b6ee1", "#9b6dd6"];
 var RAINBOW_PASTEL = ["#ffb3b8", "#ffd0a3", "#fff0a8", "#b8e6c3",
                       "#a8d8f8", "#b9c2f5", "#ddc2f5", "#ffc7dd", "#ffe9a8"];
-var RAINBOW_HALF = 0.032;   /* narrow exact-centre zone of the gauge */
+var RAINBOW_HALF = 0.045;   /* narrow exact-centre zone of the gauge.
+  Widened from 0.032: at 2P gauge speed the old zone was only a ~51ms
+  window, narrower than display+touch jitter, so a marker that clearly
+  sat in the rainbow on screen was judged outside it. */
+var GAUGE_LATENCY = 0.04;   /* seconds of display + touch lag. The marker
+  the player sees (and lifts their finger on) is this far behind the
+  internal gauge value by the time the release is handled, so the shot
+  is judged at the position the marker appeared to be in, not the
+  position it had secretly advanced to. */
 
 /* ---------- game state ---------- */
 var G = {
@@ -707,7 +715,9 @@ var shot = { t: 0, dur: 0.7, sx: 0, sy: 0, ex: 0, ey: 0, make: false, dunk: fals
 /* hoop reaction (shake / rim bend / net swing) + boy dunk pose */
 var hoop = { shake: 0, rimDrop: 0, netAmp: 0, netStretch: 0 };
 var boyPose = { lean: 0, stretch: 1 };
-var gauge = { p: 0, dir: 1, speed: 1.2, centre: 0.1, zone: "2" };
+var gauge = { p: 0, dir: 1, speed: 1.2, centre: 0.1, zone: "2",
+              judgedP: 0.5, freeze: 0 };   /* judgedP/freeze: brief frozen
+              gauge after release, marker where the shot was judged */
 var press = { down: false, at: 0, consumed: false };
 
 function sheepSpeed() {
@@ -861,7 +871,7 @@ function pressDown() {
   }
   /* dribble: decide short vs long in update/pressUp */
 }
-function pressUp() {
+function pressUp(e) {
   if (!press.down) return;
   press.down = false;
   if (press.consumed) { press.consumed = false; return; }
@@ -869,12 +879,14 @@ function pressUp() {
   if (G.state === "dribble" && held < 220) {
     boy.dir *= -1; sfx("flip");                 // short tap: toward/away toggle
   } else if (G.state === "gauge") {
-    releaseShot();
+    /* pass the event's own timestamp: the lift happened then, even if
+       this handler runs a frame later */
+    releaseShot(e && e.timeStamp);
   }
 }
 canvas.addEventListener("pointerdown", function (e) { e.preventDefault(); pressDown(); });
-window.addEventListener("pointerup", function (e) { pressUp(); });
-window.addEventListener("pointercancel", function () { pressUp(); });
+window.addEventListener("pointerup", function (e) { pressUp(e); });
+window.addEventListener("pointercancel", function (e) { pressUp(e); });
 function isEditingMessage(e) {
   return !urlPanel.hidden ||
          (e.target && (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT"));
@@ -888,7 +900,7 @@ window.addEventListener("keydown", function (e) {
 });
 window.addEventListener("keyup", function (e) {
   if (isEditingMessage(e)) return;
-  if (e.code === "Space" || e.key === " ") { e.preventDefault(); pressUp(); }
+  if (e.code === "Space" || e.key === " ") { e.preventDefault(); pressUp(e); }
 });
 document.addEventListener("touchmove", function (e) {
   if (e.target && e.target.closest && e.target.closest("#urlPanel")) return;
@@ -901,7 +913,7 @@ function startGauge() {
   boy.dir = 1;                   /* face the goal (right) for the shot */
   sheep.dir = 1;
   gauge.zone = zoneOf(boy.x);
-  gauge.p = 0; gauge.dir = 1;
+  gauge.p = 0; gauge.dir = 1; gauge.freeze = 0;
   /* guaranteed-make centre zone is twice as wide as before
      (dunk ±0.17->±0.34, 2pt ±0.105->±0.21, 3pt ±0.055->±0.11);
      gauge speeds and the dunk > 2pt > 3pt ease order are unchanged */
@@ -910,8 +922,22 @@ function startGauge() {
   else { gauge.speed = 1.75; gauge.centre = 0.11; }
   G.state = "gauge";
 }
-function releaseShot() {
-  var d = Math.abs(gauge.p - 0.5);
+function releaseShot(atMs) {
+  /* Judge where the marker appeared to be when the finger lifted.
+     gauge.p is the value at the last animation frame; first move it to
+     the release event's own time, then step back by the display+touch
+     lag (GAUGE_LATENCY). Without this the judged position is always
+     ahead of the seen position in the direction of travel -- at 2P
+     speed by more than the whole rainbow half-width -- so a release
+     that looked dead-centre in the rainbow was judged outside it. */
+  var age = (typeof atMs === "number" && atMs > 0)
+    ? Math.max(-0.05, Math.min(0.05, (atMs - lastFrameAt) / 1000)) : 0;
+  var judgedP = gauge.p + gauge.dir * gauge.speed * (age - GAUGE_LATENCY);
+  judgedP = Math.max(0, Math.min(1, judgedP));
+  gauge.judgedP = judgedP;
+  gauge.freeze = 0.55;          /* keep the gauge up briefly, marker frozen
+                                   at the judged spot, so it can be checked */
+  var d = Math.abs(judgedP - 0.5);
   var rainbow = d <= RAINBOW_HALF;                          // exact centre: rainbow shot
   var make;
   if (rainbow) make = true;
@@ -1024,6 +1050,7 @@ function update(dt) {
   }
   if (G.popup) { G.popup.t += dt; if (G.popup.t > 1.1) G.popup = null; }
   if (G.banner) { G.banner.t += dt; if (G.banner.t > G.banner.dur) G.banner = null; }
+  if (gauge.freeze > 0) gauge.freeze = Math.max(0, gauge.freeze - dt);
   if (G.shakeT > 0) G.shakeT = Math.max(0, G.shakeT - dt);
   if (G.cheerT > 0) G.cheerT = Math.max(0, G.cheerT - dt);
   for (var oi = G.otoshidama.length - 1; oi >= 0; oi--) {
@@ -1944,13 +1971,11 @@ function drawGauge() {
   ctx.fillStyle = "#f6d68a"; ctx.fill();
   rr(gx + gw * (0.5 - gauge.centre), gy, gw * gauge.centre * 2, 20, 8);
   ctx.fillStyle = "#53b06a"; ctx.fill();
-  /* narrow exact-centre rainbow zone */
+  /* narrow exact-centre rainbow zone. Drawn exactly as wide as it is
+     judged: no glow bleeding past the edges (the old shadowBlur halo
+     made the zone look ~18px wider than the判定, so a marker sitting
+     in the glow looked "clearly in" while its centre was outside). */
   var rx = gx + gw * (0.5 - RAINBOW_HALF), rw = gw * RAINBOW_HALF * 2;
-  ctx.save();
-  ctx.shadowColor = "rgba(242,201,76,.95)";
-  ctx.shadowBlur = 9 + Math.sin(G.t * 9) * 4;
-  rr(rx, gy, rw, 20, 6); ctx.fillStyle = "#ffffff"; ctx.fill();
-  ctx.restore();
   ctx.save();
   rr(rx, gy, rw, 20, 6); ctx.clip();
   RAINBOW_COLORS.forEach(function (c, i) {
@@ -1962,13 +1987,19 @@ function drawGauge() {
   rr(rx, gy, rw, 20, 6);
   ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.2; ctx.stroke();
   /* marker */
-  var mx = gx + gw * gauge.p;
-  ctx.fillStyle = "#33302e";
+  /* marker: a slim needle, so "in the rainbow" means its centre line
+     is in -- the old 16px-wide triangle overlapped the zone long
+     before its centre reached it. After release the gauge stays up
+     briefly with the needle frozen at the judged position. */
+  var frozen = G.state !== "gauge";
+  var mx = gx + gw * (frozen ? gauge.judgedP : gauge.p);
+  ctx.fillStyle = (frozen && shot.rainbow) ? "#d63a3a" : "#33302e";
   ctx.beginPath();
-  ctx.moveTo(mx - 8, gy - 8); ctx.lineTo(mx + 8, gy - 8); ctx.lineTo(mx, gy + 2);
+  ctx.moveTo(mx - 5, gy - 8); ctx.lineTo(mx + 5, gy - 8); ctx.lineTo(mx, gy + 2);
   ctx.closePath(); ctx.fill();
-  ctx.fillRect(mx - 2.5, gy, 5, 20);
-  text(G.currentRainbow ? "真ん中の虹で x3！　はなす！" : "真ん中の虹がレインボー！　はなす！",
+  ctx.fillRect(mx - 1.5, gy, 3, 20);
+  text(frozen ? (shot.rainbow ? "レインボー！" : "ここで はなした！")
+              : (G.currentRainbow ? "真ん中の虹で x3！　はなす！" : "真ん中の虹がレインボー！　はなす！"),
        W / 2, gy + 33, 13, "#b02a2a", "center", "800");
 }
 
@@ -2371,7 +2402,7 @@ function drawGame() {
 
   drawHUD();
   drawRainbowBadges();
-  if (G.state === "gauge") drawGauge(); else drawHint();
+  if (G.state === "gauge" || gauge.freeze > 0) drawGauge(); else drawHint();
   if (G.popup) {
     ctx.globalAlpha = Math.max(0, 1 - G.popup.t / 1.1);
     if (G.popup.rainbow) {
@@ -2423,9 +2454,11 @@ fitCanvas();
 window.addEventListener("resize", fitCanvas);
 
 var last = performance.now();
+var lastFrameAt = last;   /* timestamp gauge.p belongs to (releaseShot) */
 function frame(now) {
   var dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  lastFrameAt = now;
   update(dt);
   draw();
   requestAnimationFrame(frame);
@@ -2443,6 +2476,8 @@ window.__hitsuji = { G: G, boy: boy, sheep: sheep, gauge: gauge, shot: shot, pre
                      burstOtoshidama: burstOtoshidama, burstBigOtoshidama: burstBigOtoshidama,
                      shotOutcome: shotOutcome, showBanner: showBanner,
                      bgm: bgm, setBgmMode: setBgmMode, bgmBpm: bgmBpm,
+                     RAINBOW_HALF: RAINBOW_HALF, GAUGE_LATENCY: GAUGE_LATENCY,
+                     lastFrameAt: function () { return lastFrameAt; },
                      isMuted: function () { return muted; } };
 </script>
 </body>
