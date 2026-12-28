@@ -1,4 +1,29 @@
 <!doctype html>
+<!--
+  ひつじバスケ (Hitsuji Basket)
+
+  MIT License
+
+  Copyright (c) 2027 kandaudon <kandaudon@gmail.com>
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
 <html lang="ja">
 <head>
 <meta charset="utf-8">
@@ -37,12 +62,95 @@
     background: rgba(255,255,255,.82); font-size: 19px; line-height: 40px;
     cursor: pointer;
   }
+  #urlOpen {
+    position: absolute; top: 8px; left: 8px; z-index: 3;
+    min-height: 40px; padding: 0 14px;
+    border: none; border-radius: 999px;
+    background: rgba(255,255,255,.88); color: #b02a2a;
+    font: inherit; font-size: 14px; font-weight: 800; line-height: 40px;
+    cursor: pointer; box-shadow: 0 2px 8px rgba(90,20,20,.18);
+  }
+  #urlPanel {
+    position: absolute; inset: 0; z-index: 5;
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px; line-height: normal;
+    background: rgba(66,12,20,.55);
+    touch-action: auto;
+  }
+  #urlPanel[hidden] { display: none; }
+  .url-card {
+    width: min(100%, 340px); max-height: 100%; overflow-y: auto;
+    background: #fffbf0; color: #4a2c20;
+    border: 2px solid #d63a3a; border-radius: 18px;
+    padding: 16px 18px 14px;
+    box-shadow: 0 14px 36px rgba(60,10,16,.4);
+    user-select: text; -webkit-user-select: text;
+  }
+  .url-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 10px;
+  }
+  .url-head h2 { margin: 0; font-size: 18px; color: #b02a2a; }
+  #urlClose {
+    flex: none; width: 36px; height: 36px; min-height: 36px; padding: 0;
+    border: none; border-radius: 50%;
+    background: #f3e3d3; color: #8a4b2a;
+    font: inherit; font-size: 18px; font-weight: 800; line-height: 36px;
+    cursor: pointer;
+  }
+  .url-card label {
+    display: block; margin: 10px 0 6px;
+    font-size: 13px; font-weight: 800; color: #8a4b2a;
+  }
+  #urlMessage, #urlResult {
+    width: 100%; box-sizing: border-box;
+    border: 1.5px solid #d9b48f; border-radius: 12px;
+    background: #ffffff; color: #33302e;
+    font: inherit; padding: 10px 12px;
+    user-select: text; -webkit-user-select: text; touch-action: auto;
+  }
+  #urlMessage { height: 86px; resize: vertical; font-size: 16px; line-height: 1.5; }
+  #urlResult { font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .url-count { margin-top: 4px; text-align: right; font-size: 12px; color: #a07a5a; }
+  .url-actions { display: flex; gap: 10px; margin-top: 14px; }
+  .url-actions button {
+    min-height: 46px; border-radius: 999px; cursor: pointer;
+    font: inherit; font-size: 15px; font-weight: 800; padding: 0 16px;
+  }
+  #urlClear {
+    flex: 0 0 auto; border: 2px solid #d9b48f;
+    background: #ffffff; color: #8a4b2a;
+  }
+  #urlCopy {
+    flex: 1 1 auto; border: 2px solid #d63a3a;
+    background: #d63a3a; color: #ffffff;
+  }
+  #urlStatus { min-height: 20px; margin-top: 8px; font-size: 13px; color: #2e7d46; text-align: center; }
 </style>
 </head>
 <body>
 <div id="wrap">
   <canvas id="game" width="420" height="740" aria-label="ひつじバスケ"></canvas>
+  <button id="urlOpen" type="button">URL生成</button>
   <button id="mute" type="button" aria-label="音のオン・オフ">🔊</button>
+  <div id="urlPanel" hidden>
+    <div class="url-card" role="dialog" aria-modal="true" aria-labelledby="urlTitle">
+      <div class="url-head">
+        <h2 id="urlTitle">メッセージ入りURL</h2>
+        <button id="urlClose" type="button" aria-label="閉じる">×</button>
+      </div>
+      <label for="urlMessage">メッセージの内容</label>
+      <textarea id="urlMessage" rows="3" aria-label="メッセージの内容" placeholder="名前さんへ&#10;メッセージ"></textarea>
+      <div class="url-count"><span id="urlCount">0</span> / 60文字</div>
+      <label for="urlResult">生成URL</label>
+      <input id="urlResult" type="text" readonly aria-label="生成URL">
+      <div class="url-actions">
+        <button id="urlClear" type="button">クリア</button>
+        <button id="urlCopy" type="button">URLをコピー</button>
+      </div>
+      <div id="urlStatus" aria-live="polite"></div>
+    </div>
+  </div>
 </div>
 <script>
 "use strict";
@@ -63,37 +171,141 @@ var canvas = document.getElementById("game");
 var ctx = canvas.getContext("2d");
 
 /* ---------- optional title message from the URL ----------
-   ?message=... (primary), ?msg=... or #message=... / #msg=... (fallback
-   if a hosting wrapper drops the query string). Percent-encoded Japanese
-   and %0A line breaks are decoded by URLSearchParams. The text is only
-   ever drawn as plain canvas text, never inserted as HTML. */
-function parseTitleMessage() {
-  var raw = null;
+   ?m=... (primary): the message as base64url-encoded UTF-8, so pasting
+   the link into LINE etc. does not show the message text itself. This is
+   encoding, not encryption. ?message=... / ?msg=... (plain, legacy) and
+   #m=... / #message=... / #msg=... (fallback if a hosting wrapper drops
+   the query string) are still accepted. The text is only ever drawn as
+   plain canvas text, never inserted as HTML. */
+var MESSAGE_MAX = 60;
+var PUBLIC_URL = "https://kandaudon.github.io/hituzibasuke/";
+
+function encodeMessage(text) {
+  var bytes = new TextEncoder().encode(text);
+  var bin = "";
+  bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decodeMessage(code) {
   try {
-    var q = new URLSearchParams(window.location.search || "");
-    raw = q.get("message");
-    if (raw === null || raw === "") raw = q.get("msg");
-  } catch (e) {}
-  if (raw === null || raw === "") {
-    try {
-      var hash = (window.location.hash || "").replace(/^#/, "");
-      if (hash) {
-        var h = new URLSearchParams(hash);
-        raw = h.get("message");
-        if (raw === null || raw === "") raw = h.get("msg");
-      }
-    } catch (e) {}
+    var b64 = String(code).replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (e) {
+    return null;
   }
+}
+function normalizeMessage(raw) {
   if (!raw) return null;
   raw = String(raw).replace(/\r\n?/g, "\n").replace(/\\n/g, "\n")
                    .replace(/\t/g, " ").trim();
   if (!raw) return null;
-  /* cap at about 60 characters (counted as code points) */
+  /* cap at 60 characters (counted as code points) */
   var chars = Array.from(raw);
-  if (chars.length > 60) raw = chars.slice(0, 60).join("").trim();
+  if (chars.length > MESSAGE_MAX) raw = chars.slice(0, MESSAGE_MAX).join("").trim();
   return raw || null;
 }
+function buildMessageUrl(text) {
+  var msg = normalizeMessage(text);
+  return msg ? PUBLIC_URL + "?m=" + encodeMessage(msg) : PUBLIC_URL;
+}
+function messageFromParams(params) {
+  var code = params.get("m");
+  if (code) {
+    var decoded = decodeMessage(code);
+    if (decoded !== null) return decoded;
+  }
+  var raw = params.get("message");
+  if (raw === null || raw === "") raw = params.get("msg");
+  return raw;
+}
+function parseTitleMessage() {
+  var raw = null;
+  try {
+    raw = messageFromParams(new URLSearchParams(window.location.search || ""));
+  } catch (e) {}
+  if (raw === null || raw === "") {
+    try {
+      var hash = (window.location.hash || "").replace(/^#/, "");
+      if (hash) raw = messageFromParams(new URLSearchParams(hash));
+    } catch (e) {}
+  }
+  return normalizeMessage(raw);
+}
 var TITLE_MESSAGE = parseTitleMessage();
+
+/* ---------- URL generator panel (top-left button) ---------- */
+var urlOpenBtn = document.getElementById("urlOpen");
+var urlPanel = document.getElementById("urlPanel");
+var urlMessage = document.getElementById("urlMessage");
+var urlResult = document.getElementById("urlResult");
+var urlCount = document.getElementById("urlCount");
+var urlStatus = document.getElementById("urlStatus");
+function refreshUrlPanel() {
+  var chars = Array.from(urlMessage.value);
+  if (chars.length > MESSAGE_MAX) {
+    urlMessage.value = chars.slice(0, MESSAGE_MAX).join("");
+    chars = Array.from(urlMessage.value);
+  }
+  urlCount.textContent = String(chars.length);
+  urlResult.value = buildMessageUrl(urlMessage.value);
+}
+function openUrlPanel() {
+  urlMessage.value = TITLE_MESSAGE || "";
+  urlStatus.textContent = "";
+  refreshUrlPanel();
+  urlPanel.hidden = false;
+  urlMessage.focus();
+  urlMessage.setSelectionRange(urlMessage.value.length, urlMessage.value.length);
+}
+function closeUrlPanel() {
+  urlPanel.hidden = true;
+  urlOpenBtn.focus();
+}
+[urlOpenBtn, urlPanel].forEach(function (el) {
+  el.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+});
+urlOpenBtn.addEventListener("click", function (e) {
+  e.stopPropagation();
+  openUrlPanel();
+});
+document.getElementById("urlClose").addEventListener("click", closeUrlPanel);
+urlPanel.addEventListener("click", function (e) {
+  if (e.target === urlPanel) closeUrlPanel();   /* backdrop tap closes */
+});
+urlMessage.addEventListener("input", function () {
+  urlStatus.textContent = "";
+  refreshUrlPanel();
+});
+document.getElementById("urlClear").addEventListener("click", function () {
+  urlMessage.value = "";
+  urlStatus.textContent = "";
+  refreshUrlPanel();
+  urlMessage.focus();
+});
+document.getElementById("urlCopy").addEventListener("click", function () {
+  refreshUrlPanel();
+  function done() { urlStatus.textContent = "コピーしました"; }
+  function fallback() {
+    urlResult.focus();
+    urlResult.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    urlStatus.textContent = ok ? "コピーしました"
+                               : "コピーできませんでした。URLを選んでコピーしてください";
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(urlResult.value).then(done, fallback);
+  } else {
+    fallback();
+  }
+});
+window.addEventListener("keydown", function (e) {
+  if (e.key === "Escape" && !urlPanel.hidden) closeUrlPanel();
+});
 var titleLayoutCache = null;
 function wrapTitleLine(line, size, maxW) {
   ctx.font = "700 " + size + "px 'Hiragino Maru Gothic ProN','Hiragino Sans','Noto Sans JP',sans-serif";
@@ -472,16 +684,25 @@ function pressUp() {
 canvas.addEventListener("pointerdown", function (e) { e.preventDefault(); pressDown(); });
 window.addEventListener("pointerup", function (e) { pressUp(); });
 window.addEventListener("pointercancel", function () { pressUp(); });
+function isEditingMessage(e) {
+  return !urlPanel.hidden ||
+         (e.target && (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT"));
+}
 window.addEventListener("keydown", function (e) {
+  if (isEditingMessage(e)) return;   /* Space etc. belong to the edit box */
   if (e.code === "Space" || e.key === " ") {
     e.preventDefault();
     if (!e.repeat) pressDown();
   }
 });
 window.addEventListener("keyup", function (e) {
+  if (isEditingMessage(e)) return;
   if (e.code === "Space" || e.key === " ") { e.preventDefault(); pressUp(); }
 });
-document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
+document.addEventListener("touchmove", function (e) {
+  if (e.target && e.target.closest && e.target.closest("#urlPanel")) return;
+  e.preventDefault();
+}, { passive: false });
 document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
 
 /* ---------- shooting ---------- */
@@ -1612,6 +1833,8 @@ window.__hitsuji = { G: G, boy: boy, sheep: sheep, gauge: gauge, shot: shot, pre
                      pressDown: pressDown, pressUp: pressUp, startGame: startGame,
                      startGauge: startGauge, releaseShot: releaseShot, hoop: hoop,
                      titleMessage: TITLE_MESSAGE, getTitleLayout: getTitleLayout,
+                     encodeMessage: encodeMessage, decodeMessage: decodeMessage,
+                     buildMessageUrl: buildMessageUrl,
                      bgm: bgm, isMuted: function () { return muted; } };
 </script>
 </body>

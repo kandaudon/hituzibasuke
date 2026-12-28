@@ -16,14 +16,21 @@ A New Year card browser game. Catch ten round sheep and shoot them into the bask
 
 ## タイトルメッセージ / Title message
 
-URLに `?message=` を付けると、タイトル画面にメッセージを表示できます。`%0A` で改行できます。
-Add `?message=` to the URL to show a message on the title screen. Use `%0A` for a line break.
+画面左上の「URL生成」ボタンから、メッセージ入りのURLを作れます。生成されるURLは、メッセージを符号化した `?m=` 形式です。
+Use the URL button at the top left to create a message URL in the encoded `?m=` form.
 
 ```text
-https://kandaudon.github.io/hituzibasuke/?message=たろうさんへ%0A今年もバスケしよう！
+https://kandaudon.github.io/hituzibasuke/?m=44Gf44KN44GG44GV44KT44G4CuS7iuW5tOOCguODkOOCueOCseOBl-OCiOOBhu-8gQ
 ```
+
+従来の `?message=` 形式も使えます。`%0A` で改行できます。
+The plain `?message=` form also works; use `%0A` for a line break.
 
 ## 動作環境 / Requirements
 
 スマートフォンの縦長画面向けです。PCのブラウザでも遊べます。HIGH SCOREはブラウザ内に保存されます。
 Designed for portrait phones; also playable in a desktop browser. The high score is stored in your browser.
+
+## ライセンス / License
+
+MIT License. Copyright (c) 2027 kandaudon <kandaudon@gmail.com>. See [LICENSE](LICENSE).
